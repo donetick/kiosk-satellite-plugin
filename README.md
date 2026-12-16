@@ -36,16 +36,30 @@ The active filter is stated in more than one way at once, so there is never a qu
 
 Only chores visible to the token's owner are returned. A token does not bypass Donetick privacy rules. `assignedTo` determines the current owner; the rotation pool in `assignees` does not make a task appear under every possible assignee.
 
-## Install and configure
+## Installation
 
-1. Build locally (below), or obtain the ZIP from a published release.
-2. On the kiosk or in Remote Admin, open **Plugin Manager → Developer Tools → Install from ZIP** and choose `dist/donetick-0.2.0.zip`.
-3. Review/trust the plugin and open its settings:
+### Community Plugins (Recommended)
+
+Use the button below to open Donetick Tasks in Kiosk Satellite and review it before installing. Once the directory listing is approved, you can also search for **Donetick Tasks** in **Settings → Plugin Manager → Browse plugins**.
+
+[![Install in Kiosk Satellite](https://kiosksatellite.com/img/badges/plugin-add.svg)](https://kiosksatellite.com/redirect/plugin/?repository=donetick/kiosk-satellite-plugin)
+
+### Manual
+
+1. Open **Settings → Plugin Manager** in Kiosk Satellite and turn on **Enable Plugins**.
+2. Choose **Add plugin**, paste `https://github.com/donetick/kiosk-satellite-plugin`, and choose **Preview**.
+3. Review the plugin and choose **Trust and install**.
+
+For local development, build the ZIP as described under [Development](#development) and open **Plugin Manager → Developer Tools → Install from ZIP** on the kiosk or in Remote Admin.
+
+### Configuration
+
+1. Open the plugin's settings:
    - **Donetick URL:** defaults to `https://api.donetick.com`. For self-hosting, enter your server origin, optionally including a reverse-proxy prefix, e.g. `https://home.example/donetick`. Do not append `/eapi/v1`.
    - **Donetick API token:** create a token in Donetick and paste it into the secret setting. This is not your login password or a GitHub token.
    - **Refresh interval:** seconds, clamped to 30–3600.
    - **Open task board when enabled:** on by default.
-4. Enable the plugin. Use **Show Donetick tasks** to reopen the board after closing it.
+2. Enable the plugin. Use **Show Donetick tasks** to reopen the board after closing it.
 
 Commands can be added to the Kiosk Satellite drawer, gestures or Home Assistant through the plugin's command settings. Dashboard links:
 
