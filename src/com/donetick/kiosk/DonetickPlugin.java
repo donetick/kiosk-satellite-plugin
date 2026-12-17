@@ -91,10 +91,10 @@ public final class DonetickPlugin implements KioskPlugin {
         if (h == null) return;
         // Subscribe before requesting a snapshot; ignore it if an event arrives first.
         try {
-            h.unsubscribe("face.recognition");
+            h.unsubscribe("vision.match");
             if (!s.focus.enabled) return;
-            h.subscribe("face.recognition");
-            h.executeCommand("getFaceRecognition", Collections.emptyMap(), (ok, data, error) -> {
+            h.subscribe("vision.match");
+            h.executeCommand("getVisionMatch", Collections.emptyMap(), (ok, data, error) -> {
                 if (ok && data instanceof Map) {
                     Map<String, Object> state = new HashMap<>();
                     for (Map.Entry<?, ?> e : ((Map<?, ?>) data).entrySet())
@@ -346,7 +346,7 @@ public final class DonetickPlugin implements KioskPlugin {
             visible = false;
             main.post(this::dismissFacePrompt);
         }
-        if ("ks.face.recognition".equals(event)) {
+        if ("ks.vision.match".equals(event)) {
             Session s = session;
             if (s == null || !s.focus.enabled) return;
             Map<String, Object> state = new HashMap<>(payload);

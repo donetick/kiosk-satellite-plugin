@@ -68,7 +68,14 @@ public final class DonetickTest {
         FaceFocus off = new FaceFocus(settings);
         check(!off.enabled && off.resetMillis == 30000, "Face focus defaults off with 30s reset");
         Map<String, Object> state = new HashMap<>();
-        state.put("enabled", true); state.put("person", "person.alex");
+        Map<String, Object> primary = new HashMap<>();
+        primary.put("id", "ground-control-alex");
+        primary.put("name", "Alex");
+        primary.put("person", "person.alex");
+        state.put("enabled", true);
+        state.put("atKiosk", primary);
+        state.put("present", null); // Presence sensors may be disabled.
+        state.put("people", Arrays.asList(primary, Collections.singletonMap("person", "person.sam")));
         check(off.person(state).isEmpty(), "Off ignores recognition");
         settings.put("faceFocus", true);
         settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8"),
@@ -76,13 +83,23 @@ public final class DonetickTest {
             mapping("person.huge", "2147483648"), "not a row"));
         FaceFocus focus = new FaceFocus(settings);
         check(focus.owners.size() == 2 && focus.owners.get("person.alex") == 7, "Only stable valid mappings");
-        check(focus.person(state).equals("person.alex"), "Recognized stable person");
+        check(focus.person(state).equals("person.alex"), "Uses primary Home Assistant entity without presence sensors");
         state.put("present", false);
         check(focus.person(state).isEmpty(), "Absent ignores stale person");
-        state.remove("present"); state.put("enabled", false);
+        state.put("present", true);
+        state.put("enabled", false);
         check(focus.person(state).isEmpty(), "Recognition disabled");
-        state.put("enabled", true); state.put("person", 7);
-        check(focus.person(state).isEmpty(), "Malformed person ignored");
+        state.put("enabled", true);
+        state.put("person", "person.alex");
+        state.put("atKiosk", null);
+        check(focus.person(state).isEmpty(), "No primary does not fall back to other people or the old top-level field");
+        state.put("atKiosk", "person.alex");
+        check(focus.person(state).isEmpty(), "Primary must be a person object");
+        state.put("atKiosk", primary);
+        primary.put("person", "");
+        check(focus.person(state).isEmpty(), "Primary without a linked Home Assistant entity is ignored");
+        primary.put("person", 7);
+        check(focus.person(state).isEmpty(), "Malformed Home Assistant entity is ignored");
         settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.alex", "8")));
         check(new FaceFocus(settings).owners.isEmpty(), "Ambiguous mappings ignored");
         settings.put("faceResetSeconds", Double.NaN);

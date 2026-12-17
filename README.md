@@ -29,7 +29,7 @@ The active filter is stated in more than one way at once, so there is never a qu
 
 ## Requirements
 
-- Kiosk Satellite **2026.12.2 or newer**, on a device with a screen; Android 7/API 24 or newer.
+- Kiosk Satellite **2026.12.20 or newer**, on a device with a screen; Android 7/API 24 or newer.
 - A reachable Donetick server and an API token belonging to the circle you want to display.
 - Where scoped tokens are supported, grant **`chores:read`** and **`circle:read`**.
 - **Donetick's external circle-members endpoint currently requires Plus access.** This is enforced by Donetick, including its external API middleware. A 403 may mean missing Plus access, missing token scopes or the wrong token circle. Check your server's version/configuration.
@@ -83,7 +83,7 @@ The board is a native, full-screen overlay. Opening it dismisses the active scre
 3. Add a **Recognized person to Donetick user** row: select a Home Assistant person from the person entity picker and pick a Donetick user, shown as **Mo (id: 1)** using the circle member's display name (username as fallback). Choices load with tasks; use the picker's Refresh button to reload them. Existing numeric mappings keep working. The setting stores `userId`, not the circle-membership row's `id` or the display name. Invalid or duplicate person mappings are ignored. On older hosts without the picker, enter the numeric user ID manually.
 4. Optionally adjust **Return to Everyone after person leaves** (5–300 seconds, default 30).
 
-Kiosk's primary recognized person supplies the candidate when several people are in view. A candidate must remain primary for **3 seconds** before any action; rapid recognition changes restart that delay. The first stable mapped person is selected automatically, unless you have manually selected a filter.
+Vision Match supplies the primary recognized person (`atKiosk`). The plugin uses that person's linked Home Assistant entity (`atKiosk.person`) to look up the configured Donetick user, even when several people are in view. A candidate must remain primary for **3 seconds** before any action; rapid recognition changes restart that delay. The first stable mapped person is selected automatically, unless you have manually selected a filter.
 
 Once someone is selected, a different stable person never silently replaces them. A theme-matched recognition card floats at the bottom left of the task board, showing the person's avatar and name, **“Switch tasks?”**, a filled **Switch** button and a **Not now** decline. It slides up, and a bar across the bottom of the card runs down over the **5 seconds** it is valid, so the window is visible rather than a surprise. Only tapping Switch changes the person; Not now dismisses it immediately, and expiry dismisses it without changing the filter. Both are declines, so that person is not prompted again until they leave and return. This confirmation applies even more than 10 seconds after the previous switch. The SDK does not expose Kiosk's stock recognition toast, so this is a plugin-owned native prompt. It overlays the agenda without resizing it, and bottom scroll padding keeps the last task reachable.
 
@@ -91,7 +91,7 @@ Repeated events do not extend or repeat a prompt. A person must stop being prima
 
 Unknown/unmapped people never select a user. If recognition clears, becomes unmapped, or is disabled, an automatic selection returns to Everyone after the configured departure delay. Recognizing a mapped person during that delay cancels the reset. Kiosk itself may take a few seconds to clear recognition. Tapping a user, Unassigned or Everyone overrides automatic selection and cancels any pending prompt; manual selections do not time out, and another recognized person still needs a Switch tap to replace them.
 
-Turning the toggle off restores ordinary manual filtering and resets to Everyone. No recognition subscription is used while off. The manifest still declares `host.read` and `face.recognition` so Kiosk can show the permissions before installation; this requires a newer Kiosk version even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Face images and Home Assistant person IDs are not sent to Donetick. Task actions send the selected Donetick user ID. Face selection is personalization, not authentication; Everyone and manual user filters remain accessible, so only enable this on a trusted shared kiosk.
+Turning the toggle off restores ordinary manual filtering and resets to Everyone. No recognition subscription is used while off. The manifest still declares `host.read` and `vision.match` so Kiosk can show the permissions before installation. Kiosk Satellite 2026.12.20 or newer is required even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Face images and Home Assistant person IDs are not sent to Donetick. Task actions send the selected Donetick user ID. Face selection is personalization, not authentication; Everyone and manual user filters remain accessible, so only enable this on a trusted shared kiosk.
 
 ## API and security
 

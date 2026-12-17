@@ -35,7 +35,10 @@ final class FaceFocus {
 
     String person(Map<String, Object> state) {
         if (!enabled || !Boolean.TRUE.equals(state.get("enabled")) || Boolean.FALSE.equals(state.get("present"))) return "";
-        Object person = state.get("person");
+        Object primary = state.get("atKiosk");
+        if (!(primary instanceof Map)) return "";
+        // Mappings use the Home Assistant entity, not the Ground Control ID or name.
+        Object person = ((Map<?, ?>) primary).get("person");
         return person instanceof String ? (String) person : "";
     }
 }

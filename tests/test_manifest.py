@@ -38,7 +38,9 @@ class ManifestTest(unittest.TestCase):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
         settings = {s['key']: s for s in manifest['settings']}
         self.assertIs(settings['faceFocus']['default'], False)
-        self.assertTrue({'host.read', 'face.recognition'} <= set(manifest['capabilities']))
+        self.assertTrue({'host.read', 'vision.match'} <= set(manifest['capabilities']))
+        self.assertNotIn('face.recognition', manifest['capabilities'])
+        self.assertGreaterEqual(tuple(map(int, manifest['minAppVersion'].split('.'))), (2026, 12, 20))
         for key in ['faceMappings', 'faceResetSeconds']:
             self.assertEqual(settings[key]['visibleWhen'], {'key': 'faceFocus', 'equals': True})
         self.assertEqual(settings['faceMappings']['default'], [])
