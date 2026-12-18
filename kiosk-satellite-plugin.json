@@ -9,6 +9,7 @@
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
   "description": "A family task board with avatar filters and chores ordered by due date.",
   "author": "Donetick",
+  "icon": "icon.png",
   "license": "Apache-2.0",
   "capabilities": ["overlay", "host.read", "host.control", "vision.match"],
   "settings": [

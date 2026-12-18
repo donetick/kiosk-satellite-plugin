@@ -1,17 +1,22 @@
-"""Check numeric settings against the host's range/step requirements.
-
-The SDK packaging tests validate version overrides, not host setting schemas.
-These checks prevent a buildable ZIP from missing required numeric bounds.
-"""
+"""Check plugin metadata against Kiosk Satellite's requirements."""
 import json
 import math
 from pathlib import Path
+import struct
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ManifestTest(unittest.TestCase):
+    def test_listing_icon_is_a_256_pixel_png(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        self.assertEqual(manifest['icon'], 'icon.png')
+        icon = (ROOT / 'assets' / manifest['icon']).read_bytes()
+        self.assertLessEqual(len(icon), 256 * 1024)
+        self.assertEqual(icon[:16], b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
+        self.assertEqual(struct.unpack('>II', icon[16:24]), (256, 256))
+
     def test_numeric_settings_have_host_required_bounds(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
         for setting in manifest['settings']:
