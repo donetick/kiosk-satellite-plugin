@@ -33,7 +33,8 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); network(); faceFocus(); faceSwitch(); cache(); wording();
+        model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); familyBoard(); details();
+        dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); cache(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static void familyLayout() {
@@ -48,6 +49,120 @@ public final class DonetickTest {
         check(TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_ROOMY, theme.px(540), height) == 0
             && TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_ROOMY, width, theme.px(360)) == 0,
             "A constrained body falls back to a strip at the kiosk UI scale");
+        check(TaskBoard.fitsColumns(theme, KsViewContext.LAYOUT_ROOMY, width, height)
+            && !TaskBoard.fitsColumns(theme, KsViewContext.LAYOUT_SHORT, width, height)
+            && !TaskBoard.fitsColumns(theme, KsViewContext.LAYOUT_NARROW, width, height)
+            && !TaskBoard.fitsColumns(theme, KsViewContext.LAYOUT_ROOMY, width, theme.px(390)),
+            "Only a roomy body fits independent Family columns");
+        int available = width - theme.px(40);
+        check(2 * TaskBoard.familyColumnWidth(theme, available, 2) + theme.px(12) == available,
+            "Two assignees share the full board width");
+        int column = TaskBoard.familyColumnWidth(theme, available, 14);
+        check(column >= theme.px(240) && column * 2 + theme.px(24) < available && column * 3 > available,
+            "Large families get usable touch targets and a glimpse of the next column");
+        check(TaskBoard.familyColumnWidth(theme, theme.px(1180), 4) == theme.px(286),
+            "Four assignees fit across a large tablet");
+    }
+    private static void familyBoard() {
+        check(Mode.fromTab("family") == Mode.FAMILY, "Restore the native Family tab");
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long now = TaskData.parseDue("2026-11-01T01:30:00-04:00");
+        long tomorrow = TaskData.parseDue("2026-11-02T00:00:00-05:00");
+        String longName = "Alexandra with a very long household display name";
+        TaskData data = new TaskData(Arrays.asList(
+            new TaskData.Person(3, longName, "alex.jpg", true),
+            new TaskData.Person(4, "Bo", "", true),
+            new TaskData.Person(2, "Cora", "", true),
+            new TaskData.Person(9, "User 9", "", false)), Arrays.asList(
+            new TaskData.Task(1, 4, "Yesterday", now - 86400000),
+            new TaskData.Task(2, 3, "Water lemon tree", now - 1),
+            new TaskData.Task(3, 9, "Now", now),
+            new TaskData.Task(4, 0, "Shared", now + 1),
+            new TaskData.Task(5, 3, "Tonight", tomorrow - 1),
+            new TaskData.Task(6, 2, "Tomorrow", tomorrow),
+            new TaskData.Task(7, 0, "Undated", null)));
+        AgendaGroups family = new AgendaGroups(data.tasks, Mode.FAMILY, -1, now, zone);
+        List<AgendaGroups.Assignee> owners = family.byAssignee(data);
+        check(family.count(-1) == 5 && family.overdue == 2 && owners.size() == 4 && family.count(2) == 0,
+            "Family includes overdue and due today on a 25-hour day, omitting empty columns");
+        check(owners.get(0).name.equals("Anyone") && owners.get(0).tasks.equals(Collections.singletonList(data.task(4))),
+            "Shared tasks appear first and exclude undated chores");
+        check(owners.get(1).name.equals(longName) && owners.get(1).image.equals("alex.jpg")
+            && owners.get(1).tasks.equals(Arrays.asList(data.task(2), data.task(5))) && owners.get(2).id == 4,
+            "Use rail order, complete member names and photos, preserving due order per owner");
+        check(owners.get(3).id == 9 && data.member(9) == null,
+            "Placeholder owners have a column without becoming actors");
+        for (AgendaGroups.Assignee owner : owners) {
+            check(owner.tasks.size() == family.count(owner.id), "Column count matches the filter chip");
+            for (TaskData.Task task : owner.tasks)
+                check(data.canAct(task, -1, 4) && !data.canAct(task, -1, 9),
+                    "Column tasks use the original snapshot and Everyone permissions");
+        }
+        AgendaGroups personal = new AgendaGroups(data.tasks, Mode.FAMILY, 3, now, zone);
+        check(personal.count(-1) == 5 && personal.count(3) == 2 && personal.overdue == 1
+            && personal.byAssignee(data).size() == 1 && !data.canAct(data.task(2), 3, 4),
+            "Filtering narrows Family without changing other chip counts or the personal actor");
+        AgendaGroups future = new AgendaGroups(data.tasks, Mode.FAMILY, 2, now, zone);
+        check(future.byAssignee(data).isEmpty() && Format.emptyTitle(Mode.FAMILY, -1).contains("today")
+            && Format.emptyDetail(Mode.FAMILY, 2, "Cora").equals("Cora has no tasks overdue or due today.")
+            && Format.emptyDetail(Mode.FAMILY, 0, "").contains("Anyone"),
+            "Family empty states describe the selected person and today's scope");
+    }
+    private static void weekBoard() throws Exception {
+        check(Mode.fromTab("week") == Mode.WEEK, "Restore the native Week tab");
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long now = TaskData.parseDue("2026-03-07T12:00:00-05:00");
+        TaskData data = TaskData.parse("[{\"id\":1},{\"id\":2}]", "["
+            + "{\"id\":1,\"assignedTo\":1,\"nextDueDate\":\"2026-03-07T04:59:59Z\"},"
+            + "{\"id\":2,\"assignedTo\":1,\"frequencyType\":\"daily\",\"assignees\":[1,2],"
+            + "\"nextDueDate\":\"2026-03-07T05:00:00Z\"},"
+            + "{\"id\":3,\"assignedTo\":2,\"nextDueDate\":\"2026-03-07T18:00:00Z\"},"
+            + "{\"id\":4,\"nextDueDate\":\"2026-03-09T03:59:59Z\"},"
+            + "{\"id\":5,\"assignedTo\":1,\"nextDueDate\":\"2026-03-09T04:00:00Z\"},"
+            + "{\"id\":6,\"assignedTo\":9,\"nextDueDate\":\"2026-03-14T03:59:59.999Z\"},"
+            + "{\"id\":7,\"assignedTo\":1,\"nextDueDate\":\"2026-03-14T04:00:00Z\"},"
+            + "{\"id\":8,\"frequencyType\":\"daily\"}]");
+        AgendaGroups all = new AgendaGroups(data.tasks, Mode.WEEK, -1, now, zone);
+        List<AgendaGroups.Day> days = all.week;
+        check(days.size() == 7 && days.get(0).start == all.today
+            && days.get(6).end == data.task(7).due && days.get(1).end - days.get(1).start == 23 * 3600000L,
+            "Start at local midnight and end at the seventh midnight across spring forward");
+        check(all.count(-1) == 5 && all.count(1) == 2 && all.count(2) == 1 && all.count(0) == 1
+            && all.count(9) == 1 && all.overdue == 1,
+            "Week excludes previous days, next week and undated tasks, including earlier times today");
+        check(days.get(0).tasks.equals(Arrays.asList(data.task(2), data.task(3)))
+            && days.get(1).tasks.equals(Collections.singletonList(data.task(4)))
+            && days.get(2).tasks.equals(Collections.singletonList(data.task(5)))
+            && days.get(6).tasks.equals(Collections.singletonList(data.task(6))),
+            "Use each chore's confirmed date and current assignee without projecting a daily rotation");
+        check(days.get(4).tasks.isEmpty() && all.selectedDay(days.get(4).start) == days.get(4),
+            "An empty date is still selectable");
+        for (int owner : new int[]{-1, 0, 1, 2, 9}) {
+            AgendaGroups personal = new AgendaGroups(data.tasks, Mode.WEEK, owner, now, zone);
+            int count = 0;
+            for (AgendaGroups.Day day : personal.week) for (TaskData.Task task : day.tasks) {
+                count++;
+                check((owner == -1 || task.owner == owner) && data.task(task.id) == task,
+                    "Week rows keep original tasks and respect the owner filter");
+            }
+            check(count == all.count(owner) && personal.count(1) == 2 && personal.count(-1) == 5
+                && personal.overdue == (owner == 1 || owner == -1 ? 1 : 0),
+                "Day counts sum to the person's weekly total without changing other chip counts");
+        }
+        check(data.canAct(days.get(1).tasks.get(0), 0, 2) && !data.canAct(days.get(0).tasks.get(0), 1, 2)
+            && !data.canAct(days.get(6).tasks.get(0), 9, 9), "Week preserves shared, personal and placeholder permissions");
+        AgendaGroups next = new AgendaGroups(data.tasks, Mode.WEEK, -1, all.tomorrow, zone);
+        check(next.count(-1) == 4 && next.selectedDay(all.today).start == all.tomorrow
+            && next.selectedDay(days.get(2).start).tasks.equals(days.get(2).tasks)
+            && next.week.get(6).tasks.equals(Collections.singletonList(data.task(7))),
+            "Midnight keeps future selections, advances expired selections and admits a new last day");
+        long fall = TaskData.parseDue("2026-10-31T12:00:00-04:00");
+        AgendaGroups empty = new AgendaGroups(Collections.emptyList(), Mode.WEEK, -1, fall, zone);
+        check(empty.week.size() == 7 && empty.count(-1) == 0
+            && empty.week.get(1).end - empty.week.get(1).start == 25 * 3600000L,
+            "An empty week still shows all seven local dates across fall back");
+        check(DailyProgress.parse("{\"res\":[]}", now, zone).label(Mode.WEEK, -1, all.today).isEmpty(),
+            "Daily progress stays off the weekly summary");
     }
     private static void agendaGroups() {
         check(Mode.fromTab("today") == Mode.TODAY && Mode.fromTab("") == Mode.TODAY
@@ -521,6 +636,42 @@ public final class DonetickTest {
         check(personal.canSubmit(session, assigned, 7, 7) && !personal.canSubmit(session, assigned, 7, 8),
             "The personal filter still pins the actor when submitting");
     }
+    private static void details() throws Exception {
+        String users = "[{\"userId\":7}]";
+        String chores = "[{\"id\":1,\"name\":\"Water lemon tree\",\"description\":\" <p>Use rainwater.</p> \","
+            + "\"points\":3,\"frequencyType\":\"interval\",\"frequency\":2,\"isRolling\":true,"
+            + "\"frequencyMetadata\":{\"unit\":\"days\"},\"subTasks\":["
+            + "{\"orderId\":2,\"name\":\"Water\",\"completedAt\":null,\"completedBy\":7},"
+            + "{\"orderId\":1,\"name\":\"Fill can\",\"completedAt\":\"2026-12-01T01:00:00Z\"},"
+            + "null,{}, {\"name\":null},{\"name\":\" \"},{\"name\":\"Store can\",\"orderId\":2}]}]";
+        TaskData data = TaskData.parse(users, "{\"res\":" + chores + "}");
+        TaskDetails details = data.task(1).details;
+        check(details.description.equals("<p>Use rainwater.</p>") && details.points == 3
+            && details.recurrence.equals("Every 2 days from completion"), "Read optional details from wrapped chores");
+        check(details.subtasks.size() == 3 && details.subtasks.get(0).name.equals("Fill can")
+            && details.subtasks.get(1).name.equals("Water") && details.subtasks.get(2).name.equals("Store can"),
+            "Skip missing names and preserve server order for equal subtask order IDs");
+        check(details.subtasks.get(0).done && !details.subtasks.get(1).done && !details.subtasks.get(2).done,
+            "Completion follows the timestamp, independent of the actor field");
+        TaskData updated = TaskData.parse(users, chores.replace("<p>Use rainwater.</p>", "Use tap water."));
+        check(updated.resolve(data.task(1), data.members).details.description.equals("Use tap water."),
+            "Details follow an instruction edit on the same occurrence");
+        check(TaskData.parse("[]", chores).resolve(data.task(1), data.members) == null
+            && TaskData.parse(users, "[]").resolve(data.task(1), data.members) == null,
+            "Dismiss details if the circle changes or the task disappears");
+        TaskDetails absent = TaskData.parse(users, "[{\"id\":2,\"description\":null,\"points\":null,"
+            + "\"frequencyType\":\"unknown\",\"subTasks\":null}]").task(2).details;
+        check(absent.description.isEmpty() && absent.recurrence.isEmpty() && absent.points == null
+            && absent.subtasks.isEmpty(), "Omit absent and unknown fields without rejecting the list");
+        for (String type : new String[]{"once", "no_repeat", "daily", "weekly", "monthly", "yearly",
+                "adaptive", "days_of_the_week", "day_of_the_month", "trigger", "always"}) {
+            check(!TaskData.parse(users, "[{\"id\":3,\"frequencyType\":\"" + type + "\"}]")
+                .task(3).details.recurrence.isEmpty(), "Recognize " + type + " schedules");
+        }
+        check(TaskData.parse(users, chores.replace("days", "unknown")).task(1).details.recurrence.isEmpty()
+            && TaskData.parse(users, chores.replace("\"frequency\":2", "\"frequency\":0"))
+                .task(1).details.recurrence.isEmpty(), "Never guess an incomplete or invalid interval");
+    }
     private static void cache() throws Exception {
         File directory = Files.createTempDirectory("donetick-cache-test").toFile();
         File snapshot = new File(directory, "tasks-v1.json");
@@ -528,7 +679,9 @@ public final class DonetickTest {
             TaskCache cache = new TaskCache(directory.toString(), "https://example.com/", "secret-a");
             check(cache.load() == null, "Missing cache is safe");
             TaskData data = TaskData.parse("[{\"userId\":1,\"displayName\":\"Mo\",\"image\":\"/avatar\"}]",
-                "[{\"id\":7,\"name\":\"Test\",\"assignedTo\":1,\"nextDueDate\":\"2030-01-01T10:00:00Z\"},{\"id\":8}]");
+                "[{\"id\":7,\"name\":\"Test\",\"assignedTo\":1,\"nextDueDate\":\"2030-01-01T10:00:00Z\"},"
+                + "{\"id\":8,\"description\":\"Private note\",\"subTasks\":[{\"name\":\"Private step\"}],"
+                + "\"frequencyType\":\"daily\",\"points\":5}]");
             cache.save(data);
             TaskData restored = cache.load();
             check(restored != null && restored.fetchedAt == data.fetchedAt, "Cache preserves last successful update time");
@@ -538,6 +691,8 @@ public final class DonetickTest {
             check(restored.ownerIds()[0].equals("1") && restored.ownerLabels()[0].equals("Mo (id: 1)"), "Picker shows name, stores user ID");
             String disk = new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8);
             check(!disk.contains("secret-a"), "Cache never stores API token");
+            check(!disk.contains("Private") && !disk.contains("daily") && !disk.contains("points")
+                && restored.task(8).details == TaskDetails.EMPTY, "Keep live task details off disk");
             cache.save(TaskData.parse("[{\"userId\":1}]", "[{\"id\":7,\"assignedTo\":42}]"));
             restored = cache.load();
             check(restored.canAct(restored.tasks.get(0), -1, 1) && !restored.canAct(restored.tasks.get(0), -1, 42)
@@ -577,6 +732,66 @@ public final class DonetickTest {
         check(TaskData.parseDue("2026-02-30T00:00:00Z") == null, "Invalid calendar date");
         check(TaskData.parseDue("2026-01-02T00:00:00Zgarbage") == null, "Trailing text rejected");
     }
+    private static void dailyProgress() throws Exception {
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long midnight = TaskData.parseDue("2026-11-01T00:00:00-04:00");
+        long now = TaskData.parseDue("2026-11-01T23:59:59-05:00");
+        String first = "{\"id\":11,\"choreId\":7,\"status\":1,\"assignedTo\":9,\"completedBy\":2,"
+            + "\"performedAt\":\"2026-11-01T04:00:00Z\",\"points\":5}";
+        String repeat = "{\"id\":12,\"choreId\":7,\"status\":1,\"assignedTo\":null,\"completedBy\":2,"
+            + "\"performedAt\":\"2026-11-01T01:30:00.123456789-04:00\",\"points\":null}";
+        String shared = "{\"id\":13,\"status\":1,\"completedBy\":3,\"points\":1,"
+            + "\"performedAt\":\"2026-11-01T01:30:00-05:00\"}";
+        String last = "{\"id\":14,\"status\":1,\"completedBy\":4,\"performedAt\":\"2026-11-02T04:59:59Z\"}";
+        String yesterday = first.replace("11,", "15,").replace("04:00:00Z", "03:59:59.999Z");
+        String future = last.replace("14,", "16,").replace("04:59:59Z", "05:00:00Z");
+        StringBuilder rows = new StringBuilder(String.join(",", first, first, repeat, shared, last, yesterday, future));
+        for (int status : new int[]{0, 2, 3, 4, 5, 6})
+            rows.append(",").append(first.replace("11,", (20 + status) + ",").replace("status\":1", "status\":" + status));
+        DailyProgress progress = DailyProgress.parse("{\"res\":[" + rows + "]}", now, zone);
+        check(progress.publishDelay(now) == 0, "Never wait for a completion on the next local day");
+        String near = "{\"res\":[" + last + "]}";
+        DailyProgress skew = DailyProgress.parse(near, now - 750, zone);
+        check(skew.publishDelay(now - 750) == 750 && skew.publishDelay(now) == 0
+            && "1 done today".equals(skew.label(Mode.TODAY, 4, midnight)),
+            "Wait for the local clock before publishing a just-confirmed completion");
+        DailyProgress later = DailyProgress.parse(near, now - 60000, zone);
+        check(later.publishDelay(now - 60000) == 0 && "0 done today".equals(later.label(Mode.TODAY, 4, midnight)),
+            "Ignore future entries outside the brief clock skew allowance");
+        check("4 done today · 6 pts".equals(progress.label(Mode.TODAY, -1, midnight)),
+            "Count distinct completed history IDs through now, including both repeated hours of a 25-hour day");
+        check("2 done today · 5 pts".equals(progress.label(Mode.FAMILY, 2, midnight)),
+            "The actor gets credit for each recurrence, with points only when recorded");
+        check("1 done today · 1 pt".equals(progress.label(Mode.TODAY, 3, midnight)), "Singular point");
+        check("1 done today".equals(progress.label(Mode.TODAY, 4, midnight)), "Omit unavailable points");
+        check("0 done today".equals(progress.label(Mode.TODAY, 9, midnight)), "Assignee does not get actor credit");
+        check(progress.label(Mode.TODAY, 0, midnight).isEmpty()
+            && progress.label(Mode.AGENDA, -1, midnight).isEmpty(), "No progress for Anyone or Agenda");
+        check(progress.label(Mode.FAMILY, -1, now + 1000).isEmpty(), "Old totals disappear at midnight");
+        for (String empty : new String[]{"{\"res\":null}", "{\"res\":[]}"})
+            check("0 done today".equals(DailyProgress.parse(empty, now, zone).label(Mode.TODAY, -1, midnight)),
+                "A successful empty history is distinct from unavailable history");
+
+        long spring = TaskData.parseDue("2026-03-08T23:45:00-04:00");
+        String previous = first.replace("2026-11-01T04:00:00Z", "2026-03-07T23:59:59-05:00");
+        String today = shared.replace("2026-11-01T01:30:00-05:00", "2026-03-08T00:00:00-05:00")
+            .replace("points\":1", "points\":0");
+        DailyProgress shortDay = DailyProgress.parse("{\"res\":[" + previous + "," + today + "]}", spring, zone);
+        check("1 done today · 0 pts".equals(shortDay.label(Mode.TODAY, -1, TaskData.parseDue("2026-03-08T05:00:00Z"))),
+            "Use midnight on a short day, and preserve explicit zero points");
+
+        for (String invalid : new String[]{"{}", "null", "[]", "{\"res\":{}}", "{\"res\":[]}oops",
+                "{\"res\":[" + first + ",{}]}", "{\"res\":[{\"status\":\"1\"}]}",
+                "{\"res\":[" + first.replace("\"id\":11,", "") + "]}",
+                "{\"res\":[" + first.replace("completedBy\":2", "completedBy\":0") + "]}",
+                "{\"res\":[" + first.replace("T04:00:00Z", "") + "]}",
+                "{\"res\":[" + first.replace("points\":5", "points\":1.5") + "]}"}) {
+            try {
+                DailyProgress.parse(invalid, now, zone);
+                throw new AssertionError("Unexpected progress for " + invalid);
+            } catch (Exception expected) { checks++; }
+        }
+    }
     private static void network() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         HttpServer external = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -593,7 +808,17 @@ public final class DonetickTest {
         server.createContext("/prefix/eapi/v1/chore", e -> {
             if (probeParallel.get() && !awaitBoth(bothRequests)) { reply(e, 503, "Requests were sequential"); return; }
             if ("test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))) tokenSeen.incrementAndGet();
-            reply(e, 200, "[{\"id\":1,\"name\":\"Test\",\"assignedTo\":1}]");
+            String details = "includeSubtasks=true".equals(e.getRequestURI().getQuery())
+                ? ",\"subTasks\":[{\"name\":\"Step\"}]" : "";
+            reply(e, 200, "[{\"id\":1,\"name\":\"Test\",\"assignedTo\":1" + details + "}]");
+        });
+        AtomicInteger historyCode = new AtomicInteger(403);
+        server.createContext("/prefix/api/v1/chores/history", e -> {
+            boolean valid = "GET".equals(e.getRequestMethod())
+                && "test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))
+                && e.getRequestHeaders().getFirst("X-Impersonate-User-ID") == null
+                && "limit=2&members=true".equals(e.getRequestURI().getQuery());
+            reply(e, valid ? historyCode.get() : 400, "{\"res\":null}");
         });
         AtomicInteger writes = new AtomicInteger();
         server.createContext("/prefix/api/v1/chores/1/", e -> {
@@ -619,10 +844,15 @@ public final class DonetickTest {
         try {
             String origin = "http://127.0.0.1:" + server.getAddress().getPort();
             DonetickClient client = new DonetickClient(origin + "/prefix/", "test-secret");
-            check(client.fetch().tasks.size() == 1, "Token API fetch with reverse proxy prefix");
+            TaskData fetched = client.fetch();
+            check(fetched.tasks.size() == 1, "Token API fetch with reverse proxy prefix");
+            check(fetched.task(1).details.subtasks.size() == 1, "Request subtasks with the chore list");
             check(bothRequests.getCount() == 0, "Members and chores requests overlap");
             probeParallel.set(false);
             check(tokenSeen.get() == 2, "secretkey header on both API endpoints");
+            fails(client::fetchProgress, "403");
+            historyCode.set(200);
+            check(client.fetchProgress() != null, "History uses the token and circle query through the proxy");
             check(client.avatar("/avatar").length == 5 && tokenSeen.get() == 3, "Same-origin avatar authentication");
             client.avatar("http://127.0.0.1:" + external.getAddress().getPort() + "/photo");
             check(externalToken.get() == 0, "Never leak token to external avatar host");

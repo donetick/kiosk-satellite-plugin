@@ -22,8 +22,13 @@ final class TaskData {
         final int id, owner;
         final String name;
         final Long due;
+        final TaskDetails details;
         Task(int id, int owner, String name, Long due) {
+            this(id, owner, name, due, TaskDetails.EMPTY);
+        }
+        Task(int id, int owner, String name, Long due, TaskDetails details) {
             this.id = id; this.owner = owner; this.name = name; this.due = due;
+            this.details = details;
         }
     }
     final List<Person> people;
@@ -50,6 +55,17 @@ final class TaskData {
         }
     }
     Task task(int id) { return tasksById.get(id); }
+    /** A recurring chore can keep its ID while moving to the next occurrence. */
+    Task resolve(Task shown, List<Person> previousMembers) {
+        Task current = task(shown.id);
+        if (current == null || current.owner != shown.owner || !current.name.equals(shown.name)
+                || !Objects.equals(current.due, shown.due) || previousMembers.size() != members.size()) return null;
+        for (Person previous : previousMembers) {
+            Person person = member(previous.id);
+            if (person == null || !person.name.equals(previous.name)) return null;
+        }
+        return current;
+    }
     int count(int owner) { return owner == -1 ? tasks.size() : counts.getOrDefault(owner, 0); }
     Person member(int id) {
         Person person = owners.get(id);
@@ -119,7 +135,7 @@ final class TaskData {
                     || c.optBoolean("isArchived", false) || c.optInt("status", 0) == 3) continue;
             int owner = c.optInt("assignedTo", 0);
             tasks.add(new Task(c.getInt("id"), owner, c.optString("name", "Untitled task"),
-                    parseDue(c.optString("nextDueDate", ""))));
+                    parseDue(c.optString("nextDueDate", "")), new TaskDetails(c)));
             if (owner > 0 && ids.add(owner)) people.add(new Person(owner, "User " + owner, "", false));
         }
         tasks.sort((a, b) -> {

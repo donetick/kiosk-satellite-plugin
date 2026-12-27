@@ -4,17 +4,24 @@ A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 
 ## What it does
 
-- **Today** opens by default with overdue chores and the rest of the day's tasks. **Agenda** also shows Tomorrow, Later and No due date. Tap a heading to collapse or expand it.
-- Choose a person from the sidebar on roomy tablets or the horizontal strip on short and narrow screens. Photos or initials identify each person. The selection carries across tabs and counts reflect the current tab.
-- **Everyone** shows all visible chores. **Anyone** shows shared chores without an owner. Complete or skip a chore from either view and choose who gets credit.
-- Auto-refreshes every 60 seconds (configurable), with cached-first startup so last-known tasks show instantly while refreshing.
+| Tab | What you'll see |
+| --- | --- |
+| **Today** | Overdue chores and everything else due before local midnight. The board opens here. |
+| **Agenda** | All open chores, including Tomorrow, Later and No due date. Tap a heading to collapse or expand it. |
+| **Family** | Today's list grouped by current owner. In **Everyone**, shared chores come first, then each person with work left. Swipe across the columns on a tablet or scroll through the groups on a smaller display. |
+| **Week** | The next seven days starting today. Tap a date to see its chores. Each recurring chore appears only on its next confirmed due date. |
+
+- Select a person by photo or initials in the sidebar or horizontal strip. The selection carries across tabs. **Everyone** shows all visible chores in that tab. **Anyone** shows shared chores without an owner.
+- Tap a task name to see the full title, due date and any instructions, subtasks, repeat schedule or point value. Subtasks are read-only. Use **Back** to return to your place in the list.
+- **Today** and **Family** show completions since local midnight and any points recorded for them. Select a person to see what they completed, even if someone else owned the chore. **Anyone** has no personal total.
+- The board opens with the last saved list and refreshes every 60 seconds by default.
 - Kiosk Satellite provides the header, tabs, Refresh action and navigation. The board follows the kiosk's light or dark theme.
-- Optional: auto-select a user's tasks from Kiosk's face recognition, with a confirmation prompt before switching.
+- Kiosk's optional face recognition can select a person's tasks and ask before switching to another person.
 
 ## Requirements
 
 - Kiosk Satellite 2026.12.29+ (first release with plugin views), Android 7 / API 24+.
-- A reachable Donetick server and an API token for the circle you want to display. Grant `chores:read` and `circle:read` if your server supports scoped tokens.
+- A reachable Donetick server and an API token for the circle you want to display. On servers with [scoped tokens](https://github.com/donetick/donetick/blob/develop/internal/auth/scopes.go), grant `chores:read` and `circle:read` for the board. Complete and Skip also need `chores:execute` and permission to act for the chosen member.
 - Donetick's circle-members endpoint currently requires Plus access. A 403 usually means missing Plus, missing scopes, or the wrong circle.
 
 Only chores visible to the token's owner are returned — a token doesn't bypass Donetick's privacy rules.
@@ -71,9 +78,11 @@ This feature only reads identity events already produced by Kiosk. The plugin ne
 
 ## API and security
 
-Reads use `GET /eapi/v1/circle/members` and `GET /eapi/v1/chore`. Complete/Skip use `POST /api/v1/chores/{id}/do` and `/skip` with `X-Impersonate-User-ID`, which requires the token owner to have impersonation rights in the circle.
+The board reads `GET /eapi/v1/circle/members` and [`GET /eapi/v1/chore?includeSubtasks=true`](https://github.com/donetick/donetick/blob/develop/internal/chore/api.go). Complete and Skip use `POST /api/v1/chores/{id}/do` and `/skip` with `X-Impersonate-User-ID`, which requires the token owner to have impersonation rights in the circle.
 
-Auth uses Donetick's `secretkey` header. HTTPS is recommended; TLS certs are validated normally. The last successful snapshot is cached in the host's private plugin data directory (no token, no photos) and is cleared when the server or credentials change.
+Daily totals use [`GET /api/v1/chores/history?limit=2&members=true`](https://github.com/donetick/donetick/blob/develop/internal/chore/handler.go). The server [filters recent updates](https://github.com/donetick/donetick/blob/develop/internal/chore/repo/repository.go). The board checks the actual completion time in the display’s time zone and counts each [completed history entry](https://github.com/donetick/donetick/blob/develop/internal/chore/model/model.go) once. Repeated completions count separately. Skips and pending approvals earn no credit here. If history is unavailable, the board hides the totals and keeps the task list usable.
+
+Auth uses Donetick's `secretkey` header. Use HTTPS when possible. The plugin validates TLS certificates and caches the last successful task list in the host's private plugin data directory. It clears the cache when the server or credentials change. Tokens, photos, instructions and subtasks stay out of the cache. Extra task details appear after a successful refresh.
 
 ## Development
 

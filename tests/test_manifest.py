@@ -14,7 +14,7 @@ class ManifestTest(unittest.TestCase):
         view = next(v for v in manifest['views'] if v['key'] == 'tasks')
         self.assertEqual(view['layout'], 'standard')
         self.assertEqual([(tab['id'], tab['label']) for tab in view['tabs']],
-                         [('today', 'Today'), ('agenda', 'Agenda')])
+                         [('today', 'Today'), ('agenda', 'Agenda'), ('family', 'Family'), ('week', 'Week')])
         self.assertEqual(view['actions'], [
             {'id': 'refresh', 'label': 'Refresh', 'icon': 'mdi:refresh', 'primary': False}
         ])

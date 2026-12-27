@@ -25,6 +25,9 @@ public final class DonetickPlugin implements KioskPlugin {
     private static final class Session {
         final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         final ExecutorService imageWorker = Executors.newSingleThreadExecutor();
+        // Optional history never holds up a refresh or write. Queue only the newest follow-up.
+        final ExecutorService historyWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
         final AtomicBoolean imagesQueued = new AtomicBoolean();
         final AtomicBoolean queued = new AtomicBoolean();
         final AtomicBoolean acting = new AtomicBoolean();
@@ -33,17 +36,27 @@ public final class DonetickPlugin implements KioskPlugin {
         volatile boolean actionNeedsRefresh;
         int activeTask = -1; // main thread only
         boolean activeSkip;
-        void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); }
+        void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); historyWorker.shutdownNow(); }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
         volatile String status = Format.LOADING;
         DonetickClient client;
         TaskCache cache;
         TaskData listedChoices; // main thread only
+        TaskData progressFor; // main thread only
+        DailyProgress progress;
         FaceFocus focus;
         FaceSwitch faceSwitch; // main thread only
         boolean faceEventSeen;
         Runnable faceTimer;
+
+        void showProgress(TaskBoard board) {
+            if (progressFor != data || !status.isEmpty()) {
+                progressFor = null;
+                progress = null;
+            }
+            board.updateProgress(acting.get() || actionNeedsRefresh ? null : progress);
+        }
 
         String boardStatus() {
             String error = actionError, sync = status;
@@ -71,7 +84,7 @@ public final class DonetickPlugin implements KioskPlugin {
     private final class BoardFactory implements PluginViewFactory {
         @Override public View create(Context context, KsTheme theme, KsViewContext viewContext) {
             if (board != null) board.invalidateActions();
-            TaskBoard view = new TaskBoard(context, theme, viewContext.layoutClass(), selected,
+            TaskBoard view = new TaskBoard(context, theme, viewContext, selected,
                 AgendaGroups.Mode.fromTab(viewContext.activeTab()),
                 owner -> manualSelection(owner), () -> executeSafe("refresh"),
                 DonetickPlugin.this::recognizedMember, DonetickPlugin.this::act);
@@ -81,6 +94,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 view.update(s.actionContext, s.data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
                 view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                     s.acting.get() ? s.activeTask : -1, s.activeSkip);
+                s.showProgress(view);
                 // Wait until attachment before offering a confirmation.
                 view.post(() -> { if (board == view) syncFace(s); });
             }
@@ -91,13 +105,16 @@ public final class DonetickPlugin implements KioskPlugin {
             ((TaskBoard) view).invalidateActions();
         }
         @Override public void onLayoutChanged(View view, KsViewContext viewContext) {
-            ((TaskBoard) view).setLayoutClass(viewContext.layoutClass());
+            ((TaskBoard) view).setViewContext(viewContext);
         }
         @Override public void onTabSelected(View view, String tabId) {
             ((TaskBoard) view).setMode(AgendaGroups.Mode.fromTab(tabId));
         }
         @Override public void onAction(View view, String actionId) {
             if (board == view && "refresh".equals(actionId)) executeSafe("refresh");
+        }
+        @Override public boolean onBack(View view) {
+            return board == view && board.closeDetails();
         }
         @Override public void onShow(View view, List<String> args) {
             if (board != view) return;
@@ -290,6 +307,7 @@ public final class DonetickPlugin implements KioskPlugin {
             s.actionNeedsRefresh = false;
             s.status = "";
             publish(s); // Show chores before waiting for photos.
+            s.historyWorker.execute(() -> loadProgress(s, fetched));
             if (s.imagesQueued.compareAndSet(false, true)) {
                 try { s.imageWorker.execute(() -> loadPhotos(s)); }
                 catch (RejectedExecutionException ignored) { s.imagesQueued.set(false); }
@@ -300,6 +318,18 @@ public final class DonetickPlugin implements KioskPlugin {
                     && error.getMessage().startsWith("Donetick")) s.status = error.getMessage();
             else s.status = "Unable to load Donetick. Check the connection, server URL and API response.";
         } finally { s.queued.set(false); publish(s); }
+    }
+    private void loadProgress(Session s, TaskData fetched) {
+        if (session != s || s.data != fetched) return;
+        try {
+            DailyProgress result = s.client.fetchProgress();
+            main.postDelayed(() -> {
+                if (session != s || host == null || s.data != fetched || !s.status.isEmpty()) return;
+                s.progressFor = fetched;
+                s.progress = result;
+                if (board != null) s.showProgress(board);
+            }, result.publishDelay(System.currentTimeMillis()));
+        } catch (Exception ignored) { /* Leave the summary out if history is unavailable. */ }
     }
     private void loadPhotos(Session s) {
         try {
@@ -341,6 +371,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 board.update(s.actionContext, data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
                 board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                     s.acting.get() ? s.activeTask : -1, s.activeSkip);
+                s.showProgress(board);
                 updateFacePrompt(s);
             }
         });

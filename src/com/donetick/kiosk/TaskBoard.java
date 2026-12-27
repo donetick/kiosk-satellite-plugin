@@ -23,11 +23,13 @@ import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import me.jxl.kiosk.plugins.KsTheme;
 import me.jxl.kiosk.plugins.KsViewContext;
+import me.jxl.kiosk.plugins.KsViewHeader;
 
 /** Native, theme-aware task board with independently scrolling people and tasks. */
 final class TaskBoard extends LinearLayout {
     private KsTheme theme;
     private TaskData data;
+    private DailyProgress progress;
     private String status = Format.LOADING;
     private Map<String, Bitmap> photos = Collections.emptyMap();
     private int selected;
@@ -44,7 +46,10 @@ final class TaskBoard extends LinearLayout {
     private final Set<String> collapsed = new HashSet<>();
     private AgendaGroups.Mode mode;
     private final Runnable refresh;
-    private String layoutClass;
+    private KsViewContext viewContext;
+    private LinearLayout overview;
+    private TaskDetailsView details;
+    private TaskData.Task detailTask;
     private int sidebarWidth;
     private boolean compact, stackActions, revealSelection;
     private LinearLayout chips;
@@ -54,6 +59,12 @@ final class TaskBoard extends LinearLayout {
     private int shownSelection = Integer.MIN_VALUE;
     private ListView taskList;
     private TaskAdapter adapter;
+    private FamilyColumns familyColumns;
+    private WeekStrip weekStrip;
+    private long selectedDay = Long.MIN_VALUE;
+    private AgendaGroups groups;
+    private final DateFormat date = DateFormat.getDateInstance(DateFormat.MEDIUM);
+    private final DateFormat time = DateFormat.getTimeInstance(DateFormat.SHORT);
     private TextView notice, summary, switchMessage, filterText, badge, actionHint;
     private LinearLayout noticeCard;
     private Button retryButton;
@@ -74,16 +85,16 @@ final class TaskBoard extends LinearLayout {
         @Override public void run() {
             renderRows();
             // Align with the minute boundary so midnight rolls the whole board forward together.
-            postDelayed(this, 60000 - adapter.groups.now % 60000);
+            postDelayed(this, 60000 - groups.now % 60000);
         }
     };
-    TaskBoard(Context context, KsTheme theme, String layoutClass, int selected, AgendaGroups.Mode mode,
+    TaskBoard(Context context, KsTheme theme, KsViewContext viewContext, int selected, AgendaGroups.Mode mode,
               IntConsumer selection, Runnable refresh, IntSupplier recognizedMember, Submit submit) {
         super(context);
-        this.theme = theme; this.layoutClass = layoutClass; this.selected = selected; this.mode = mode;
+        this.theme = theme; this.viewContext = viewContext; this.selected = selected; this.mode = mode;
         this.selection = selection; this.refresh = refresh; this.submit = submit;
         this.recognizedMember = recognizedMember;
-        build(); render();
+        build(false); render();
     }
     void setMode(AgendaGroups.Mode mode) {
         if (this.mode == mode) return;
@@ -92,6 +103,7 @@ final class TaskBoard extends LinearLayout {
         revealSelection = true;
         renderRows();
         taskList.setSelection(0);
+        requestLayout();
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); clock.run(); }
     @Override protected void onDetachedFromWindow() {
@@ -113,27 +125,47 @@ final class TaskBoard extends LinearLayout {
         successBar.setVisibility(visible ? VISIBLE : GONE);
         successHeading.setText(successTitle); successMessage.setText(successTask);
     }
-    void restyle(KsTheme theme) { dismissConfirmation(); this.theme = theme; build(); render(); }
-    void setLayoutClass(String layoutClass) {
-        this.layoutClass = layoutClass;
+    void restyle(KsTheme theme) { dismissConfirmation(); this.theme = theme; build(familyColumns != null); render(); }
+    void setViewContext(KsViewContext viewContext) {
+        this.viewContext = viewContext;
         revealSelection = true;
         requestLayout();
     }
     // The host class describes the display. A scaled or inset body can still be too small for two columns.
+    static boolean fitsColumns(KsTheme theme, String layoutClass, int width, int height) {
+        return KsViewContext.LAYOUT_ROOMY.equals(layoutClass) && width >= theme.px(600) && height >= theme.px(420);
+    }
     static int sidebarWidth(KsTheme theme, String layoutClass, int width, int height) {
-        if (!KsViewContext.LAYOUT_ROOMY.equals(layoutClass) || width < theme.px(600) || height < theme.px(420))
-            return 0;
+        if (!fitsColumns(theme, layoutClass, width, height)) return 0;
         return theme.px(width < theme.px(760) ? 208 : 240);
     }
+    /** Fit whole columns, leaving a glimpse of the next one when the board scrolls. */
+    static int familyColumnWidth(KsTheme theme, int available, int count) {
+        if (count <= 1) return available;
+        int gap = theme.px(12);
+        int visible = Math.min(count, Math.max(1, (available + gap) / (theme.px(252) + gap)));
+        int peek = count > visible ? theme.px(32) : 0;
+        return (available - peek - (visible - 1) * gap) / visible;
+    }
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        // Hiding the native tabs can change the body height. Leave the hidden lists at their original size.
+        if (details != null) { super.onMeasure(widthSpec, heightSpec); return; }
+        String layoutClass = viewContext.layoutClass();
         int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
-        int sidebar = sidebarWidth(theme, layoutClass, width, height);
+        boolean family = mode == AgendaGroups.Mode.FAMILY;
+        boolean columns = family && fitsColumns(theme, layoutClass, width, height);
+        int sidebar = family ? 0 : sidebarWidth(theme, layoutClass, width, height);
         int column = sidebar == 0 ? width : width - sidebar - px(16);
-        boolean small = column < px(600) || height < px(480);
+        boolean small = !columns && (column < px(600) || height < px(480));
         boolean stack = column < px(480);
-        if (sidebar != sidebarWidth || small != compact || stack != stackActions) {
+        if (sidebar != sidebarWidth || small != compact || stack != stackActions || columns != (familyColumns != null)) {
             sidebarWidth = sidebar; compact = small; stackActions = stack;
-            build(); render();
+            build(columns); render();
+        }
+        // Reserve room for the filter and recognition badge when the summary shares their row.
+        if (!compact) {
+            int limit = (width - getPaddingLeft() - getPaddingRight()) * 3 / 5;
+            if (summary.getMaxWidth() != limit) summary.setMaxWidth(limit);
         }
         super.onMeasure(widthSpec, heightSpec);
     }
@@ -203,7 +235,31 @@ final class TaskBoard extends LinearLayout {
         this.photos = photos;
         // Photo downloads never invalidate the task list, and never rebuild the rail.
         for (Chip chip : chipViews) chip.applyPhoto();
+        if (familyColumns != null) familyColumns.updatePhotos();
+        for (int i = 0; i < taskList.getChildCount(); i++) {
+            View row = taskList.getChildAt(i);
+            if (row instanceof AssigneeHeading) ((AssigneeHeading) row).applyPhoto();
+        }
         if (!promptPerson.isEmpty()) renderPrompt();
+    }
+    void updateProgress(DailyProgress progress) {
+        if (this.progress == progress) return;
+        this.progress = progress;
+        if (data != null) renderSummary();
+    }
+    private void renderSummary() {
+        SpannableStringBuilder label = new SpannableStringBuilder();
+        if (mode == AgendaGroups.Mode.WEEK) label.append("Next 7 days · ");
+        String done = progress == null ? "" : progress.label(mode, selected, groups.today);
+        if (!done.isEmpty()) {
+            label.append(done, new ForegroundColorSpan(theme.color("primary")), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.append("  ·  ");
+        }
+        label.append(Format.counts(groups.count(selected), groups.overdue))
+            .append(" · Updated ").append(time.format(new Date(data.fetchedAt)));
+        if (busy || Format.REFRESHING.equals(status)) label.append(" · Refreshing…");
+        summary.setText(label);
+        summary.setContentDescription(label);
     }
     void update(TaskAction.Context context, TaskData data, String status, Map<String, Bitmap> photos,
                 int selected, boolean automatic, boolean busy) {
@@ -211,11 +267,15 @@ final class TaskBoard extends LinearLayout {
         actionContext = context;
         if (confirmation != null && confirmation.action.resolve(context, data, selected) == null)
             dismissConfirmation();
+        if (details != null && this.data != data) {
+            detailTask = data == null ? null : data.resolve(detailTask, this.data.members);
+            if (detailTask == null) closeDetails();
+        }
         boolean unchanged = this.data == data && this.status.equals(status) && this.selected == selected
             && this.automatic == automatic && this.busy == busy;
         boolean switched = this.selected != selected && this.data != null;
         // On compact screens the notice is a list header and can be above the visible tasks.
-        boolean revealError = compact && !this.status.equals(status) && !Format.isProgress(status);
+        boolean revealError = details == null && compact && !this.status.equals(status) && !Format.isProgress(status);
         this.selected = selected; this.automatic = automatic; this.busy = busy;
         this.data = data; this.status = status; this.photos = photos;
         if (selected > 0 && data != null) {
@@ -230,7 +290,7 @@ final class TaskBoard extends LinearLayout {
                 // The action-state update also rebinds the adapter. Scroll after both updates.
                 ListView list = taskList;
                 list.post(() -> {
-                    if (taskList == list && noticeCard.getVisibility() == VISIBLE)
+                    if (details == null && taskList == list && noticeCard.getVisibility() == VISIBLE)
                         list.setSelectionFromTop(0, 0);
                 });
             }
@@ -240,15 +300,36 @@ final class TaskBoard extends LinearLayout {
     }
     /** A short cross-fade so a changed filter reads as a new list, not a redraw. */
     private void fadeList() {
-        taskList.animate().cancel();
-        taskList.setAlpha(0f);
-        taskList.animate().alpha(1f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
+        View list = taskList.getVisibility() == VISIBLE ? taskList : familyColumns;
+        list.animate().cancel();
+        list.setAlpha(0f);
+        list.animate().alpha(1f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
     }
     void actionBusy(boolean busy, int taskId, boolean skip) {
         actionBusy = busy; activeTask = taskId; activeSkip = skip; renderRows();
     }
+    private void showDetails(TaskData.Task task) {
+        if (details != null || confirmation != null || activeTask > 0 || !isShown()
+                || data == null || data.task(task.id) != task) return;
+        detailTask = task;
+        details = new TaskDetailsView(getContext());
+        details.bind(theme, task, data.ownerName(task.owner), status, busy);
+        // Keep the actual lists attached, including both axes of Family and all folded sections.
+        overview.setVisibility(GONE);
+        addView(details, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        viewContext.setHeader(KsViewHeader.create().trail("Task details").canGoBack(true).clearTabs());
+    }
+    boolean closeDetails() {
+        if (details == null) return false;
+        removeView(details);
+        details = null;
+        detailTask = null;
+        overview.setVisibility(VISIBLE);
+        viewContext.setHeader(KsViewHeader.create().activeTab(mode.name().toLowerCase(Locale.ROOT)));
+        return true;
+    }
     private void confirm(TaskData.Task task, boolean skip) {
-        if (actionBusy || confirmation != null || data == null || !isShown()) return;
+        if (details != null || actionBusy || confirmation != null || data == null || !isShown()) return;
         List<TaskData.Person> choices = data.eligibleActors(task, selected);
         if (choices.isEmpty()) return;
         clearSuccess();
@@ -267,6 +348,7 @@ final class TaskBoard extends LinearLayout {
     }
     void invalidateActions() {
         if (actionContext != null) actionContext.invalidate();
+        closeDetails();
         dismissConfirmation();
         clearSuccess();
     }
@@ -306,8 +388,15 @@ final class TaskBoard extends LinearLayout {
         }
         button.setOnClickListener(v -> action.run()); return button;
     }
-    private void build() {
+    private void build(boolean columns) {
         removeAllViews(); setOrientation(VERTICAL);
+        overview = line(VERTICAL);
+        addView(overview, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        if (details != null) {
+            overview.setVisibility(GONE);
+            addView(details, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        }
+        familyColumns = columns ? new FamilyColumns() : null;
         setBackgroundColor(theme.groundColor());
         setPadding(px(compact ? 12 : 20), px(compact ? 4 : 16), px(compact ? 12 : 20), px(compact ? 4 : 12));
         // Kiosk owns the title, tabs and actions. Keep the current filter and sync status in view.
@@ -335,11 +424,11 @@ final class TaskBoard extends LinearLayout {
             summary.setPadding(px(12), 0, 0, 0);
         }
         header.addView(summary, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        overview.addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         boolean sidebar = sidebarWidth > 0;
         LinearLayout body = line(sidebar ? HORIZONTAL : VERTICAL);
         body.setPadding(0, px(compact ? 6 : 12), 0, 0);
-        addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        overview.addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         chipViews.clear(); chipKeys = Collections.emptyList();
         chips = line(sidebar ? VERTICAL : HORIZONTAL);
         chipRail = sidebar ? new ScrollView(getContext()) : new HorizontalScrollView(getContext());
@@ -366,27 +455,22 @@ final class TaskBoard extends LinearLayout {
         LayoutParams noticeParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         noticeParams.bottomMargin = px(8);
         agendaHeader.addView(noticeCard, noticeParams);
+        weekStrip = new WeekStrip(getContext(), theme, day -> {
+            if (selectedDay == day) return;
+            invalidateActions();
+            selectedDay = day;
+            renderRows();
+            taskList.setSelection(0);
+        });
+        agendaHeader.addView(weekStrip, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         actionHint = text("No active circle members available.", 14, 400, "onSurfaceVariant");
         actionHint.setPadding(px(4), px(4), px(4), px(4));
         column.addView(actionHint, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        taskList = new ListView(getContext());
-        taskList.setDivider(null); taskList.setDividerHeight(0);
-        taskList.setCacheColorHint(Color.TRANSPARENT);
-        if (compact) taskList.addHeaderView(agendaHeader, null, false);
-        adapter = new TaskAdapter(); taskList.setAdapter(adapter);
-        taskList.setOnItemClickListener((parent, view, position, id) -> {
-            int index = position - taskList.getHeaderViewsCount();
-            if (index < 0 || index >= adapter.items.size()) return;
-            Object item = adapter.items.get(index);
-            if (item instanceof AgendaGroups.Section) {
-                String name = ((AgendaGroups.Section) item).name;
-                if (!collapsed.add(name)) collapsed.remove(name);
-                renderRows();
-                taskList.setSelectionFromTop(position, 0);
-            }
-        });
+        adapter = new TaskAdapter(false);
+        taskList = createList(adapter, compact ? agendaHeader : null);
         FrameLayout agenda = new FrameLayout(getContext());
         agenda.addView(taskList, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        if (familyColumns != null) agenda.addView(familyColumns);
         column.addView(agenda, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         // Plugin-owned recognition card, floating bottom-left like the host's face toast.
         switchBar = line(VERTICAL);
@@ -452,10 +536,29 @@ final class TaskBoard extends LinearLayout {
         // Account for wrapped names and the extra button row on narrow columns.
         feedback.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             int height = b - t;
-            taskList.setPadding(0, 0, 0, height == 0 ? 0 : height + promptParams.bottomMargin);
+            int inset = height == 0 ? 0 : height + promptParams.bottomMargin;
+            taskList.setPadding(0, 0, 0, inset);
+            if (familyColumns != null) familyColumns.setBottomInset(inset);
         });
         agenda.addView(feedback, promptParams);
         renderPrompt();
+    }
+    private ListView createList(TaskAdapter rows, View header) {
+        ListView list = new ListView(getContext());
+        list.setDivider(null); list.setDividerHeight(0);
+        list.setCacheColorHint(Color.TRANSPARENT);
+        if (header != null) list.addHeaderView(header, null, false);
+        list.setAdapter(rows);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            Object item = parent.getItemAtPosition(position);
+            if (item instanceof AgendaGroups.Section) {
+                String name = ((AgendaGroups.Section) item).name;
+                if (!collapsed.add(name)) collapsed.remove(name);
+                renderRows();
+                list.setSelectionFromTop(position, 0);
+            }
+        });
+        return list;
     }
     private void renderChips(AgendaGroups groups) {
         List<String> keys = chipKeys();
@@ -518,6 +621,7 @@ final class TaskBoard extends LinearLayout {
         }
     }
     private void render() {
+        if (details != null) details.bind(theme, detailTask, data.ownerName(detailTask.owner), status, busy);
         boolean failed = !Format.isProgress(status);
         noticeCard.setVisibility(failed ? VISIBLE : GONE);
         if (failed) {
@@ -602,15 +706,22 @@ final class TaskBoard extends LinearLayout {
         if (adapter == null) return;
         List<Object> items = new ArrayList<>();
         TimeZone zone = TimeZone.getDefault();
-        AgendaGroups groups = new AgendaGroups(data == null ? Collections.emptyList() : data.tasks,
+        groups = new AgendaGroups(data == null ? Collections.emptyList() : data.tasks,
             mode, selected, System.currentTimeMillis(), zone);
-        adapter.groups = groups;
-        adapter.date.setTimeZone(zone); adapter.time.setTimeZone(zone);
+        date.setTimeZone(zone); time.setTimeZone(zone);
         renderChips(groups);
         String name = data == null ? "User " + selected : data.ownerName(selected);
-        filterText.setText(Format.filterTitle(selected, name));
+        boolean family = mode == AgendaGroups.Mode.FAMILY;
+        filterText.setText(Format.filterTitle(selected, name) + (family ? " · Today" : ""));
+        List<AgendaGroups.Assignee> owners = family && selected == -1 && data != null
+            ? groups.byAssignee(data) : Collections.emptyList();
+        boolean columns = familyColumns != null && owners.size() > 1;
+        taskList.setVisibility(columns ? GONE : VISIBLE);
+        if (familyColumns != null) familyColumns.bind(columns ? owners : Collections.emptyList());
         badge.setVisibility(automatic && selected > 0 ? VISIBLE : GONE);
-        actionHint.setVisibility(data != null && data.members.isEmpty() && !groups.sections.isEmpty() ? VISIBLE : GONE);
+        boolean week = mode == AgendaGroups.Mode.WEEK && data != null;
+        weekStrip.setVisibility(week ? VISIBLE : GONE);
+        boolean hasTasks = !groups.sections.isEmpty();
         if (data == null) {
             // Placeholder rows while the first snapshot loads; a failure leaves the notice to speak for itself.
             boolean loading = busy || Format.isProgress(status);
@@ -619,19 +730,30 @@ final class TaskBoard extends LinearLayout {
                 : "Connect your Donetick account in Plugin Manager settings.");
             if (loading) for (int i = 0; i < 5; i++) items.add(SKELETON);
         } else {
-            boolean refreshing = busy || Format.REFRESHING.equals(status);
-            summary.setText(Format.counts(groups.count(selected), groups.overdue)
-                + " · Updated " + adapter.time.format(new Date(data.fetchedAt)) + (refreshing ? " · Refreshing…" : ""));
-            summary.setContentDescription(summary.getText());
-            if (groups.sections.isEmpty())
+            renderSummary();
+            if (week) {
+                AgendaGroups.Day day = groups.selectedDay(selectedDay);
+                if (selectedDay != Long.MIN_VALUE && selectedDay != day.start) invalidateActions();
+                selectedDay = day.start;
+                weekStrip.bind(groups.week, day, zone);
+                items.addAll(day.tasks);
+                hasTasks = !day.tasks.isEmpty();
+            } else if (groups.sections.isEmpty()) {
                 items.add(new Empty(Format.emptyTitle(mode, selected), Format.emptyDetail(mode, selected, name)));
-            for (AgendaGroups.Section section : groups.sections) {
-                items.add(section);
-                if (!collapsed.contains(section.name)) items.addAll(section.tasks);
+            } else if (owners.isEmpty()) {
+                for (AgendaGroups.Section section : groups.sections) {
+                    items.add(section);
+                    if (!collapsed.contains(section.name)) items.addAll(section.tasks);
+                }
+            } else if (!columns) {
+                for (AgendaGroups.Assignee owner : owners) {
+                    items.add(owner);
+                    items.addAll(owner.tasks);
+                }
             }
         }
-        adapter.items = items;
-        adapter.notifyDataSetChanged();
+        actionHint.setVisibility(data != null && data.members.isEmpty() && hasTasks ? VISIBLE : GONE);
+        adapter.bind(items);
     }
     private static final Object SKELETON = new Object();
     private static final class Empty {
@@ -732,20 +854,130 @@ final class TaskBoard extends LinearLayout {
         }
     }
 
+    /** Same owner heading above a tablet column or inline on smaller displays. */
+    private final class AssigneeHeading extends LinearLayout {
+        private final MemberAvatar avatar = new MemberAvatar(getContext(), theme);
+        private final TextView name = text("", 18, 600, "onSurface");
+        private final TextView count = text("", 14, 600, "onSurfaceVariant");
+        private AgendaGroups.Assignee owner;
+
+        AssigneeHeading() {
+            super(TaskBoard.this.getContext());
+            setGravity(Gravity.CENTER_VERTICAL);
+            setPadding(px(4), px(8), px(4), px(10));
+            addView(avatar, new LayoutParams(px(36), px(36)));
+            name.setMaxLines(2); name.setEllipsize(TextUtils.TruncateAt.END);
+            name.setPadding(px(10), 0, px(8), 0);
+            addView(name, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+            count.setGravity(Gravity.CENTER);
+            count.setMinWidth(px(30));
+            count.setPadding(px(8), px(4), px(8), px(4));
+            count.setBackground(theme.rowBackground());
+            addView(count);
+            name.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            count.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if (android.os.Build.VERSION.SDK_INT >= 28) setAccessibilityHeading(true);
+        }
+        void bind(AgendaGroups.Assignee owner) {
+            this.owner = owner;
+            name.setText(owner.name);
+            count.setText(String.valueOf(owner.tasks.size()));
+            setContentDescription(Format.chipDescription(owner.name, owner.tasks.size(), false));
+            applyPhoto();
+        }
+        void applyPhoto() {
+            avatar.bind(owner.id == 0 ? "?" : owner.name, owner.image.isEmpty() ? null : photos.get(owner.image));
+        }
+    }
+
+    /** Keep each member's list and both scroll axes in place across refreshes. */
+    private final class FamilyColumns extends HorizontalScrollView {
+        private final LinearLayout strip = line(HORIZONTAL);
+        private final Map<Integer, Column> columns = new HashMap<>();
+        private int bottomInset;
+
+        FamilyColumns() {
+            super(TaskBoard.this.getContext());
+            addView(strip, new FrameLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
+        }
+        private final class Column extends LinearLayout {
+            final AssigneeHeading heading = new AssigneeHeading();
+            final TaskAdapter rows = new TaskAdapter(true);
+            final ListView list = createList(rows, null);
+
+            Column() {
+                super(TaskBoard.this.getContext());
+                setOrientation(VERTICAL);
+                addView(heading, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+                addView(list, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+                list.setPadding(0, 0, 0, bottomInset);
+            }
+        }
+        void bind(List<AgendaGroups.Assignee> owners) {
+            setVisibility(owners.isEmpty() ? GONE : VISIBLE);
+            Set<Integer> active = new HashSet<>();
+            for (int i = 0; i < owners.size(); i++) {
+                AgendaGroups.Assignee owner = owners.get(i);
+                active.add(owner.id);
+                Column column = columns.computeIfAbsent(owner.id, id -> new Column());
+                if (strip.getChildAt(i) != column) {
+                    strip.removeView(column);
+                    strip.addView(column, i, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT));
+                }
+                column.heading.bind(owner);
+                column.rows.bind(owner.tasks);
+            }
+            columns.keySet().retainAll(active);
+            if (strip.getChildCount() > owners.size())
+                strip.removeViews(owners.size(), strip.getChildCount() - owners.size());
+        }
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = familyColumnWidth(theme, MeasureSpec.getSize(widthSpec), strip.getChildCount());
+            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            for (int i = 0; i < strip.getChildCount(); i++) {
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) strip.getChildAt(i).getLayoutParams();
+                params.width = width;
+                // Relative margins have already been resolved by the time this pass runs.
+                int gap = i == 0 ? 0 : px(12);
+                params.setMargins(rtl ? 0 : gap, 0, rtl ? gap : 0, 0);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+        void updatePhotos() {
+            for (Column column : columns.values()) column.heading.applyPhoto();
+        }
+        void setBottomInset(int inset) {
+            bottomInset = inset;
+            for (Column column : columns.values()) column.list.setPadding(0, 0, 0, inset);
+        }
+    }
+
     /** Native ListView recycling: only visible rows allocate views and format dates. */
     private final class TaskAdapter extends BaseAdapter {
-        List<Object> items = Collections.emptyList();
-        AgendaGroups groups;
-        final DateFormat date = DateFormat.getDateInstance(DateFormat.MEDIUM);
-        final DateFormat time = DateFormat.getTimeInstance(DateFormat.SHORT);
+        private List<?> items = Collections.emptyList();
+        private final boolean column;
+        TaskAdapter(boolean column) { this.column = column; }
+        void bind(List<?> items) {
+            this.items = items;
+            notifyDataSetChanged();
+        }
         @Override public int getCount() { return items.size(); }
         @Override public Object getItem(int position) { return items.get(position); }
-        @Override public long getItemId(int position) { return position; }
-        @Override public int getViewTypeCount() { return 4; }
+        @Override public boolean hasStableIds() { return true; }
+        @Override public long getItemId(int position) {
+            Object item = getItem(position);
+            if (item instanceof TaskData.Task) return ((TaskData.Task) item).id;
+            if (item instanceof AgendaGroups.Assignee) return (1L << 32) + ((AgendaGroups.Assignee) item).id;
+            if (item instanceof AgendaGroups.Section) return -2L - Arrays.asList(AgendaGroups.NAMES).indexOf(
+                ((AgendaGroups.Section) item).name);
+            return -10L - position;
+        }
+        @Override public int getViewTypeCount() { return 5; }
         @Override public int getItemViewType(int position) {
             Object item = getItem(position);
             if (item instanceof TaskData.Task) return 1;
             if (item == SKELETON) return 2;
+            if (item instanceof AgendaGroups.Assignee) return 4;
             return item instanceof Empty ? 3 : 0;
         }
         @Override public boolean areAllItemsEnabled() { return false; }
@@ -761,6 +993,12 @@ final class TaskBoard extends LinearLayout {
                 EmptyView view = recycled instanceof EmptyView ? (EmptyView) recycled : new EmptyView();
                 view.bind((Empty) item);
                 return view;
+            }
+            if (item instanceof AgendaGroups.Assignee) {
+                AssigneeHeading heading = recycled instanceof AssigneeHeading
+                    ? (AssigneeHeading) recycled : new AssigneeHeading();
+                heading.bind((AgendaGroups.Assignee) item);
+                return heading;
             }
             if (!(item instanceof TaskData.Task)) {
                 TextView heading = recycled instanceof TextView ? (TextView) recycled : text("", 16, 600, "onSurface");
@@ -778,11 +1016,11 @@ final class TaskBoard extends LinearLayout {
                 heading.setPadding(px(4), px(8), 0, px(8));
                 return heading;
             }
-            TaskRow row = recycled instanceof TaskRow ? (TaskRow) recycled : new TaskRow();
-            boolean first = position == 0 || getItem(position - 1) instanceof AgendaGroups.Section;
-            boolean last = position + 1 == getCount() || getItem(position + 1) instanceof AgendaGroups.Section;
+            TaskRow row = recycled instanceof TaskRow ? (TaskRow) recycled : new TaskRow(column);
+            boolean first = position == 0 || !(getItem(position - 1) instanceof TaskData.Task);
+            boolean last = position + 1 == getCount() || !(getItem(position + 1) instanceof TaskData.Task);
             TaskData.Task task = (TaskData.Task) item;
-            String owner = selected == -1 ? data.ownerName(task.owner) : "";
+            String owner = selected == -1 && !column ? data.ownerName(task.owner) : "";
             row.bind(task, first, last, Format.taskDetails(task.due, groups, date, time, owner),
                 Format.lateFor(task.due, groups.now));
             return row;
@@ -791,21 +1029,25 @@ final class TaskBoard extends LinearLayout {
 
     private final class TaskRow extends FrameLayout {
         private final GradientDrawable surface = theme.raisedCard();
+        private final LinearLayout card = line(HORIZONTAL);
         private final TextView name, when;
         private final LinearLayout actions;
         private final Button complete, skip;
         private TaskData.Task task;
 
-        TaskRow() {
+        TaskRow(boolean column) {
             super(TaskBoard.this.getContext());
-            LinearLayout card = line(HORIZONTAL);
             card.setGravity(Gravity.CENTER_VERTICAL);
-            int inset = px(compact ? 14 : theme.inset());
-            card.setPadding(inset, px(12), inset, px(12));
+            int inset = px(compact || column ? 14 : theme.inset());
+            card.setPadding(inset, px(12), inset, px(column ? 10 : 12));
             card.setMinimumHeight(px(64));
-            card.setBackground(surface);
+            int ink = theme.color("onSurface");
+            card.setBackground(new RippleDrawable(ColorStateList.valueOf(
+                Color.argb(28, Color.red(ink), Color.green(ink), Color.blue(ink))), surface, null));
+            card.setFocusable(true);
+            card.setOnClickListener(v -> showDetails(task));
             LinearLayout title = line(VERTICAL);
-            name = text("", compact ? 19 : 21, 600, "onSurface");
+            name = text("", column ? 18 : compact ? 19 : 21, 600, "onSurface");
             name.setMaxLines(3); name.setEllipsize(TextUtils.TruncateAt.END);
             title.addView(name);
             when = text("", 14, 400, "onSurfaceVariant");
@@ -822,8 +1064,8 @@ final class TaskBoard extends LinearLayout {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
             params.setMarginStart(px(8));
             actions.addView(complete, params);
-            if (stackActions) {
-                actions.setPadding(0, px(10), 0, 0);
+            if (column || stackActions) {
+                actions.setPadding(0, px(column ? 6 : 10), 0, 0);
                 title.addView(actions, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             } else {
                 actions.setPaddingRelative(px(16), 0, 0, 0);
@@ -861,6 +1103,7 @@ final class TaskBoard extends LinearLayout {
                 if (!details.isEmpty()) meta.append("  ·  ");
             }
             meta.append(details);
+            card.setContentDescription("Task details, " + task.name + (meta.length() == 0 ? "" : ", " + meta));
             when.setText(meta);
             when.setVisibility(meta.length() == 0 ? GONE : VISIBLE);
 

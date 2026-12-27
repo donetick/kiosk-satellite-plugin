@@ -4,6 +4,7 @@ package com.donetick.kiosk;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.util.TimeZone;
 import java.util.concurrent.*;
 
 final class DonetickClient {
@@ -30,7 +31,7 @@ final class DonetickClient {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         ExecutorService requests = Executors.newFixedThreadPool(2);
         Future<String> members = requests.submit(() -> json("eapi/v1/circle/members"));
-        Future<String> chores = requests.submit(() -> json("eapi/v1/chore"));
+        Future<String> chores = requests.submit(() -> json("eapi/v1/chore?includeSubtasks=true"));
         try {
             return TaskData.parse(members.get(), chores.get());
         } catch (InterruptedException e) {
@@ -44,6 +45,11 @@ final class DonetickClient {
             members.cancel(true); chores.cancel(true);
             requests.shutdownNow();
         }
+    }
+    DailyProgress fetchProgress() throws Exception {
+        // The server filters by rolling days since updated_at. Include the entire 25-hour local day.
+        String body = json("api/v1/chores/history?limit=2&members=true");
+        return DailyProgress.parse(body, System.currentTimeMillis(), TimeZone.getDefault());
     }
     private String json(String path) throws IOException {
         return new String(request(new URL(base, path), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);

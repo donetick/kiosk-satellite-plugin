@@ -2,7 +2,6 @@
 package com.donetick.kiosk;
 
 import java.util.List;
-import java.util.Objects;
 
 /** What the user saw when opening the dialog. Checked again after any fetch ahead of the write. */
 final class TaskAction {
@@ -33,17 +32,8 @@ final class TaskAction {
     }
 
     TaskData.Task resolve(Context current, TaskData data, int selected) {
-        if (!isCurrent(current) || filter != selected || data == null
-                || members.size() != data.members.size()) return null;
-        for (TaskData.Person shown : members) {
-            TaskData.Person member = data.member(shown.id);
-            if (member == null || !member.name.equals(shown.name)) return null;
-        }
-        // A recurring chore can keep its ID while moving on to the next occurrence.
-        TaskData.Task candidate = data.task(task.id);
-        if (candidate == null || task.owner != candidate.owner || !task.name.equals(candidate.name)
-                || !Objects.equals(task.due, candidate.due)) return null;
-        return candidate;
+        if (!isCurrent(current) || filter != selected || data == null) return null;
+        return data.resolve(task, members);
     }
 
     boolean canSubmit(Context current, TaskData data, int selected, int actor) {

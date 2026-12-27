@@ -44,7 +44,8 @@ final class Format {
     static String taskDetails(Long due, AgendaGroups groups, DateFormat date, DateFormat time, String owner) {
         if (due == null) return owner;
         Date when = new Date(due);
-        String label = due < groups.today || due >= groups.dayAfter ? date.format(when) + " " : "";
+        String label = groups.week.isEmpty() && (due < groups.today || due >= groups.dayAfter)
+            ? date.format(when) + " " : "";
         return label + time.format(when) + (owner.isEmpty() ? "" : " · " + owner);
     }
 
@@ -64,12 +65,12 @@ final class Format {
 
     /** The empty state's heading and detail, for a filter that has nothing left to do. */
     static String emptyTitle(AgendaGroups.Mode mode, int selected) {
-        if (mode == AgendaGroups.Mode.TODAY) return "All clear for today";
+        if (mode.todayOnly()) return "All clear for today";
         return selected == -1 ? "All clear" : "Nothing to do";
     }
 
     static String emptyDetail(AgendaGroups.Mode mode, int selected, String name) {
-        if (mode == AgendaGroups.Mode.TODAY) {
+        if (mode.todayOnly()) {
             if (selected == -1) return "No tasks are overdue or due today.";
             if (selected == 0) return "No tasks for Anyone are overdue or due today.";
             return name + " has no tasks overdue or due today.";
