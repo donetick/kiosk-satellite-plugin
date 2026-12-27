@@ -33,7 +33,7 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); agendaGroups(); familyLayout(); network(); faceFocus(); faceSwitch(); cache(); wording();
+        model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); network(); faceFocus(); faceSwitch(); cache(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static void familyLayout() {
@@ -90,7 +90,7 @@ public final class DonetickTest {
             "Today needs just the time and owner");
         check(Format.taskDetails(tomorrow, agenda, date, time, "").equals("00:00"),
             "Tomorrow in a person's list needs only the time");
-        check(Format.taskDetails(dayAfter, agenda, date, time, "Unassigned").equals("Mar 10 00:00 · Unassigned"),
+        check(Format.taskDetails(dayAfter, agenda, date, time, "Anyone").equals("Mar 10 00:00 · Anyone"),
             "Later shows its local date and time");
         check(Format.taskDetails(agenda.today - 1, agenda, date, time, "").equals("Mar 7 23:59"),
             "An overdue task from a previous day keeps its date");
@@ -104,9 +104,9 @@ public final class DonetickTest {
             "Today shows overdue and due today, excluding the next midnight");
         check(today.count(-1) == 3 && today.count(1) == 2 && today.count(0) == 1 && today.count(2) == 0,
             "Today chip counts include only tasks in the visible date range");
-        AgendaGroups unassigned = new AgendaGroups(tasks, Mode.TODAY, 0, now, zone);
-        check(unassigned.sections.size() == 1 && unassigned.sections.get(0).tasks.get(0).id == 3
-            && unassigned.overdue == 0 && unassigned.count(-1) == 3,
+        AgendaGroups anyone = new AgendaGroups(tasks, Mode.TODAY, 0, now, zone);
+        check(anyone.sections.size() == 1 && anyone.sections.get(0).tasks.get(0).id == 3
+            && anyone.overdue == 0 && anyone.count(-1) == 3,
             "The owner filter changes rows and overdue count without narrowing the other chips");
         AgendaGroups future = new AgendaGroups(tasks, Mode.AGENDA, 2, now, zone);
         check(future.sections.size() == 1 && future.sections.get(0).tasks.get(0).id == 4
@@ -176,23 +176,28 @@ public final class DonetickTest {
         settings.put("faceResetSeconds", 999);
         check(new FaceFocus(settings).resetMillis == 300000, "Timeout maximum");
     }
-    private static FaceSwitch switchPolicy() {
+    private static FaceSwitch switchPolicy() throws Exception {
         Map<String, Object> settings = new HashMap<>();
         settings.put("faceFocus", true);
         settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8"), mapping("person.mo", "9")));
-        return new FaceSwitch(new FaceFocus(settings));
+        FaceSwitch policy = new FaceSwitch(new FaceFocus(settings));
+        policy.updateMembers(TaskData.parse("[{\"userId\":7},{\"userId\":8},{\"userId\":9}]", "[]"));
+        return policy;
     }
-    private static void faceSwitch() {
+    private static void faceSwitch() throws Exception {
         FaceSwitch policy = switchPolicy();
-        policy.observe("person.alex", 0, true);
+        check(policy.observe("person.alex", 0, true), "A new primary invalidates an open task confirmation");
+        check(!policy.observe("person.alex", 100, true), "Repeated recognition preserves the confirmation");
         check(policy.nextDeadline(true) == 3000, "Initial recognition schedules stability deadline");
         policy.advance(2999, true);
         check(policy.selected == -1, "Initial recognition does not select before three seconds");
+        check(policy.recognizedMember(2999) == -1, "No actor suggestion during the recognition delay");
         policy.advance(3000, true);
         check(policy.selected == 7 && policy.pending.isEmpty(), "Stable initial recognition selects automatically");
         check(policy.isAutomatic(), "Recognized selection is marked automatic for the board's badge");
         check(policy.promptRemaining(3000) == 0, "No countdown without a prompt");
-        policy.observe("person.sam", 4000, true);
+        check(policy.observe("person.sam", 4000, true) && policy.selected == 7,
+            "A changed primary invalidates confirmation before the filter switches");
         policy.advance(6999, true);
         check(policy.selected == 7 && policy.pending.isEmpty(), "Passerby cannot replace active user immediately");
         policy.advance(7000, true);
@@ -232,8 +237,9 @@ public final class DonetickTest {
         check(policy.selected == 8, "Yes cannot select someone who is no longer recognized");
         policy.advance(51001, true);
         check(policy.pendingOwner() == 9, "New candidate must pass its own stability delay");
-        policy.observe("unknown", 52000, true);
+        check(policy.observe("unknown", 52000, true), "A departing member invalidates confirmation immediately");
         check(policy.pending.isEmpty() && policy.selected == 8, "Unknown face dismisses prompt without immediate selection reset");
+        check(policy.recognizedMember(52000) == -1, "No recognized actor during the previous user's grace period");
         policy.advance(81999, true);
         check(policy.selected == 8, "Automatic selection survives departure grace period");
         policy.advance(82000, true);
@@ -249,9 +255,13 @@ public final class DonetickTest {
         check(policy.selected == 7, "Only the stable candidate wins initial selection");
         policy.manual(0);
         policy.advance(6000, true);
-        check(policy.selected == 0 && policy.pending.isEmpty(), "Manual Unassigned selection cancels automatic override");
+        check(policy.selected == 0 && policy.pending.isEmpty(), "Manual Anyone selection cancels automatic override");
+        check(policy.recognizedMember(6000) == 7 && policy.selected == 0,
+            "Anyone can still suggest a stable member without switching filters");
         check(!policy.isAutomatic(), "A tapped filter is not badged as recognized");
         policy.observe("person.sam", 7000, true);
+        check(policy.recognizedMember(9999) == -1 && policy.recognizedMember(10000) == 8
+            && policy.pending.isEmpty() && policy.selected == 0, "Reading a suggestion never triggers a filter prompt");
         policy.advance(10000, true);
         check(policy.pendingOwner() == 8 && policy.selected == 0, "Manual selection can only be replaced with confirmation");
         policy.manual(-1);
@@ -291,10 +301,45 @@ public final class DonetickTest {
         policy.advance(55000, true);
         check(policy.pending.isEmpty() && policy.selected == 7, "Explicit dismissal never switches or immediately re-prompts");
 
-        FaceSwitch disabled = new FaceSwitch(new FaceFocus(Collections.emptyMap()));
+        TaskData inactive = TaskData.parse("[{\"userId\":7,\"isActive\":false}]",
+            "[{\"id\":1,\"assignedTo\":7},{\"id\":2,\"assignedTo\":8}]");
+        policy = switchPolicy();
+        policy.observe("person.alex", 0, true);
+        policy.advance(3000, true);
+        policy.observe("person.sam", 4000, true);
+        policy.advance(7000, true);
+        policy.updateMembers(inactive);
+        check(policy.recognizedMember(7000) == -1, "Removed members immediately lose their suggestion");
+        policy.confirm("person.sam", policy.promptVersion, 7001, true);
+        check(policy.pending.isEmpty() && policy.selected == -1 && !policy.isAutomatic(),
+            "Membership removal clears automatic selection and cancels a stale switch");
+        policy.observe("person.alex", 8000, true);
+        policy.advance(11000, true);
+        check(policy.selected == -1 && policy.nextDeadline(true) == Long.MAX_VALUE,
+            "Saved mappings to inactive users never switch or reschedule");
+        policy.manual(7);
+        policy.updateMembers(inactive);
+        check(policy.selected == 7 && !policy.isAutomatic(), "A placeholder owner remains a manual filter");
+
+        policy = switchPolicy();
+        policy.updateMembers(inactive);
+        policy.observe("person.alex", 0, true);
+        policy.advance(3000, true);
+        check(policy.selected == -1, "Wait for membership before accepting a saved mapping");
+        policy.updateMembers(TaskData.parse("[{\"userId\":7}]", "[]"));
+        policy.advance(3100, true);
+        check(policy.selected == 7, "A refresh can validate an already stable recognition");
+        policy.observe("person.sam", 4000, true);
+        policy.advance(34000, true);
+        check(policy.selected == -1, "An inactive mapping cannot keep the previous automatic filter open");
+
+        FaceSwitch disabled = new FaceSwitch(new FaceFocus(Collections.singletonMap("faceMappings",
+            Collections.singletonList(mapping("person.alex", "7")))));
+        disabled.updateMembers(TaskData.parse("[{\"userId\":7}]", "[]"));
         disabled.observe("person.alex", 0, true);
         disabled.advance(100000, true);
         check(disabled.selected == -1 && disabled.pending.isEmpty(), "Feature disabled has no recognition behavior");
+        check(disabled.recognizedMember(100000) == -1, "Disabled recognition cannot suggest a saved mapping");
     }
     private static void wording() {
         long hour = 3600000L, day = 24 * hour, now = 1700000000000L;
@@ -310,7 +355,7 @@ public final class DonetickTest {
         check(Format.possessive("").isEmpty(), "Empty name has no possessive");
 
         check(Format.filterTitle(-1, "").equals("Everyone\u2019s tasks"), "Everyone filter title");
-        check(Format.filterTitle(0, "Unassigned").equals("Unassigned tasks"), "Unassigned filter title");
+        check(Format.filterTitle(0, "Anyone").equals("Tasks for Anyone"), "Anyone filter title");
         check(Format.filterTitle(7, "Mo").equals("Mo\u2019s tasks"), "Person filter title");
 
         check(Format.counts(1, 0).equals("1 task"), "Singular task");
@@ -332,12 +377,12 @@ public final class DonetickTest {
         check(Format.emptyTitle(Mode.AGENDA, -1).equals("All clear"), "Empty title for everyone");
         check(Format.emptyTitle(Mode.AGENDA, 7).equals("Nothing to do"), "Empty title for a person");
         check(Format.emptyDetail(Mode.AGENDA, 7, "Mo").equals("Mo\u2019s list is empty."), "Empty detail names the person");
-        check(Format.emptyDetail(Mode.AGENDA, 0, "").equals("Every task has an owner."), "Empty detail for unassigned");
+        check(Format.emptyDetail(Mode.AGENDA, 0, "").equals("Every task has an owner."), "Empty detail for anyone");
 
         check(Format.emptyTitle(Mode.TODAY, -1).contains("today"), "Empty Today does not imply an empty agenda");
         check(Format.emptyDetail(Mode.TODAY, 7, "Mo").equals("Mo has no tasks overdue or due today."),
             "Today names the person and date range");
-        check(Format.emptyDetail(Mode.TODAY, 0, "").contains("unassigned"), "Today names the unassigned filter");
+        check(Format.emptyDetail(Mode.TODAY, 0, "").contains("Anyone"), "Today names the anyone filter");
 
         check(Format.chipDescription("Mo", 1, true).equals("Mo, 1 task, showing"), "Active chip is announced");
         check(Format.chipDescription("Mo", 4, false).equals("Mo, 4 tasks"), "Inactive chip description");
@@ -355,7 +400,7 @@ public final class DonetickTest {
             + "{\"id\":3,\"name\":\"Overdue\",\"assignedTo\":7,\"nextDueDate\":\"2020-01-01T10:00:00Z\"},"
             + "{\"id\":4,\"isActive\":false}, {\"id\":5,\"isCompleted\":true},"
             + "{\"id\":6,\"isArchived\":true}, {\"id\":7,\"status\":3},"
-            + "{\"id\":8,\"name\":\"Unassigned\",\"assignedTo\":null,\"nextDueDate\":null},"
+            + "{\"id\":8,\"name\":\"Anyone\",\"assignedTo\":null,\"nextDueDate\":null},"
             + "{\"id\":9,\"name\":\"Other owner\",\"assignedTo\":42,\"nextDueDate\":\"invalid\"}]";
         TaskData data = TaskData.parse(members, chores);
         check(data.people.size() == 3, "Inactive/duplicate people excluded, unknown owner retained");
@@ -365,15 +410,116 @@ public final class DonetickTest {
         check(data.tasks.get(0).id == 3 && data.tasks.get(1).id == 2, "Due ascending, undated last");
         check(data.filtered(7).size() == 2, "Current owner, not assignee rotation pool");
         check(data.filtered(-1).size() == 5, "All filter");
-        check(data.filtered(0).size() == 1, "Unassigned filter");
+        check(data.filtered(0).size() == 1, "Anyone filter");
         check(data.ownerName(42).equals("User 42"), "Unknown user fallback");
-        check(data.ownerName(0).equals("Unassigned"), "Unassigned label");
+        check(data.ownerName(0).equals("Anyone"), "Anyone label");
         check(TaskData.parse("{\"res\":" + members + "}", "{\"res\":[]}").tasks.isEmpty(), "Wrapped responses");
         check(TaskData.parse("null", "null").tasks.isEmpty(), "Go nil slices");
         check(TaskData.parse("[]", "[]").people.isEmpty(), "Empty account");
         boolean failed = false;
         try { TaskData.parse("{}", "[]"); } catch (Exception expected) { failed = true; }
         check(failed, "Unexpected format is an error, not an empty list");
+    }
+    private static void actors() throws Exception {
+        String users = "[{\"userId\":7,\"displayName\":\"Alex\"},{\"userId\":8},"
+            + "{\"userId\":9,\"isActive\":false},{\"userId\":0},{\"userId\":7}]";
+        String chores = "[{\"id\":1,\"name\":\"Water lemon tree\",\"assignedTo\":null},"
+            + "{\"id\":2,\"assignedTo\":7},{\"id\":3,\"assignedTo\":9},{\"id\":4,\"assignedTo\":42}]";
+        TaskData data = TaskData.parse(users, chores);
+        TaskData.Task shared = data.filtered(0).get(0), assigned = data.filtered(7).get(0);
+        TaskData.Task inactive = data.filtered(9).get(0), unknown = data.filtered(42).get(0);
+        check(Arrays.equals(data.ownerIds(), new String[]{"7", "8"})
+            && Arrays.equals(data.ownerLabels(), new String[]{"Alex (id: 7)", "User 8 (id: 8)"}),
+            "Only active members are recognition choices, including members with a fallback name");
+        check(data.people.size() == 4 && data.member(9) == null && data.member(42) == null,
+            "Inactive and missing owners are display-only");
+        check(data.eligibleActors(shared, 0).equals(data.members) && data.members.size() == 2,
+            "Anyone offers all active members, including those without tasks");
+        for (TaskData.Task task : data.tasks) {
+            check(data.canAct(task, -1, 7) && data.canAct(task, -1, 8),
+                "Everyone allows either member on assigned and shared tasks");
+            for (int actor : new int[]{-1, 0, 9, 42, 99})
+                check(!data.canAct(task, -1, actor), "A filter ID, placeholder or inactive user cannot act");
+        }
+        check(data.canAct(shared, 0, 8) && !data.canAct(shared, 0, 9)
+            && !data.canAct(assigned, 0, 7), "Anyone requires a shared task and a member");
+        check(data.eligibleActors(assigned, 7).equals(Collections.singletonList(data.member(7)))
+            && data.canAct(assigned, 7, 7) && !data.canAct(assigned, 7, 8),
+            "A personal filter only offers and accepts its owner");
+        check(!data.canAct(shared, 7, 7) && !data.canAct(assigned, 8, 8)
+            && !data.canAct(assigned, 8, 7) && !data.canAct(shared, -2, 7),
+            "The task must belong to the selected filter");
+        check(data.eligibleActors(inactive, 9).isEmpty() && data.eligibleActors(unknown, 42).isEmpty(),
+            "Placeholder filters never offer actors");
+        check(data.suggestedActor(assigned, 7, 8) == data.member(7),
+            "The personal filter wins over a different recognized person");
+        check(data.suggestedActor(assigned, -1, 8) == data.member(8),
+            "Everyone suggests the recognized person before the assignee");
+        check(data.suggestedActor(assigned, -1, -1) == data.member(7)
+            && data.suggestedActor(assigned, -1, 9) == data.member(7),
+            "Everyone falls back to the assignee without a current recognized member");
+        for (int filter : new int[]{-1, 0}) {
+            check(data.suggestedActor(shared, filter, 8) == data.member(8),
+                "Water lemon tree suggests a recognized member from either shared view");
+            check(data.suggestedActor(shared, filter, -1) == null && data.suggestedActor(shared, filter, 42) == null,
+                "Water lemon tree requires an explicit choice without valid recognition");
+        }
+        check(data.suggestedActor(inactive, -1, -1) == null && data.suggestedActor(unknown, -1, -1) == null,
+            "Inactive and placeholder assignees cannot be suggested");
+        check(data.suggestedActor(assigned, 0, 8) == null && data.suggestedActor(unknown, 42, 8) == null,
+            "A recognized person cannot override eligibility");
+        TaskData single = TaskData.parse("[{\"userId\":7}]", chores);
+        check(single.suggestedActor(single.filtered(0).get(0), 0, -1) == null,
+            "Even a sole active member must be chosen for an unassigned task without recognition");
+        check(shared.owner == 0 && assigned.owner == 7, "Choosing another member leaves assignment unchanged");
+        TaskData newer = TaskData.parse(users, chores);
+        check(!newer.canAct(shared, 0, 8) && !newer.canAct(assigned, -1, 7)
+            && !newer.canAct(assigned, 7, 7), "Every filter rejects tasks from another snapshot");
+        TaskData empty = TaskData.parse("[]", chores);
+        check(empty.eligibleActors(empty.filtered(0).get(0), 0).isEmpty()
+            && !empty.canAct(empty.filtered(7).get(0), -1, 7), "No members means no write access");
+        TaskData invalid = TaskData.parse(users, "[{\"id\":0}]");
+        check(!invalid.canAct(invalid.tasks.get(0), -1, 7), "Invalid task IDs cannot be submitted");
+    }
+    private static void confirmations() throws Exception {
+        String users = "[{\"userId\":7,\"displayName\":\"Alex\"},{\"userId\":8}]";
+        String chores = "[{\"id\":1,\"name\":\"Water lemon tree\",\"nextDueDate\":\"2030-01-01\"}]";
+        TaskData data = TaskData.parse(users, chores);
+        TaskAction.Context session = new TaskAction.Context();
+        TaskData.Task task = data.tasks.get(0);
+        TaskData refreshed = TaskData.parse(users, chores);
+        TaskData unrelated = TaskData.parse(users, chores.replace("]", ",{\"id\":2,\"assignedTo\":42}]"));
+        for (int filter : new int[]{-1, 0}) {
+            TaskAction action = new TaskAction(session, data, task, filter, filter == 0);
+            check(action.resolve(session, refreshed, filter) == refreshed.tasks.get(0)
+                && action.canSubmit(session, refreshed, filter, 8),
+                "Fresh objects for the same task, occurrence and circle keep a confirmed choice valid");
+            check(action.canSubmit(session, unrelated, filter, 8),
+                "Another task and its placeholder owner do not disturb this confirmation");
+            check(!action.canSubmit(session, refreshed, filter, 0)
+                && !action.canSubmit(session, refreshed, filter, 9), "Revalidate the actor on the latest snapshot");
+            int otherFilter = filter == 0 ? -1 : 0;
+            check(!action.canSubmit(session, refreshed, otherFilter, 8),
+                "Changing between Everyone and Anyone invalidates even a still-eligible choice");
+            check(!action.canSubmit(new TaskAction.Context(), refreshed, filter, 8),
+                "Matching IDs across accounts never authorize a write");
+            for (String changed : new String[]{"[]", chores.replace("2030-01-01", "2030-01-02"),
+                    chores.replace("2030-01-01", ""), chores.replace("lemon", "lime"),
+                    chores.replace("\"id\":1", "\"id\":1,\"assignedTo\":7")})
+                check(action.resolve(session, TaskData.parse(users, changed), filter) == null,
+                    "Removed, rescheduled, renamed or reassigned tasks cancel the confirmation");
+            for (String changed : new String[]{"[{\"userId\":8}]", users.replace("Alex", "Sam"),
+                    users.replace(":7", ":9"), users.replace("]", ",{\"userId\":9}]")})
+                check(action.resolve(session, TaskData.parse(changed, chores), filter) == null,
+                    "Changes to the picker invalidate the confirmation even if the chosen member remains");
+            session.invalidate();
+            check(!action.canSubmit(session, refreshed, filter, 8),
+                "Returning to the same filter or profile cannot revive a queued action");
+        }
+        TaskData assigned = TaskData.parse(users, "[{\"id\":2,\"assignedTo\":7}]");
+        TaskAction personal = new TaskAction(session, assigned, assigned.tasks.get(0), 7, false);
+        check(personal.canSubmit(session, assigned, 7, 7) && !personal.canSubmit(session, assigned, 7, 8),
+            "The personal filter still pins the actor when submitting");
     }
     private static void cache() throws Exception {
         File directory = Files.createTempDirectory("donetick-cache-test").toFile();
@@ -392,6 +538,19 @@ public final class DonetickTest {
             check(restored.ownerIds()[0].equals("1") && restored.ownerLabels()[0].equals("Mo (id: 1)"), "Picker shows name, stores user ID");
             String disk = new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8);
             check(!disk.contains("secret-a"), "Cache never stores API token");
+            cache.save(TaskData.parse("[{\"userId\":1}]", "[{\"id\":7,\"assignedTo\":42}]"));
+            restored = cache.load();
+            check(restored.canAct(restored.tasks.get(0), -1, 1) && !restored.canAct(restored.tasks.get(0), -1, 42)
+                && restored.ownerIds().length == 1, "Cache distinguishes active members from placeholder owners");
+            org.json.JSONObject legacy = new org.json.JSONObject(
+                new String(Files.readAllBytes(snapshot.toPath()), StandardCharsets.UTF_8));
+            org.json.JSONArray people = legacy.getJSONArray("people");
+            for (int i = 0; i < people.length(); i++) people.getJSONObject(i).remove("activeMember");
+            Files.write(snapshot.toPath(), legacy.toString().getBytes(StandardCharsets.UTF_8));
+            restored = cache.load();
+            check(restored.people.size() == 2 && restored.count(42) == 1 && restored.ownerIds().length == 0
+                && restored.eligibleActors(restored.tasks.get(0), -1).isEmpty(),
+                "Legacy snapshots stay visible without granting action or recognition choices");
             check(new TaskCache(directory.toString(), "https://example.com/", "secret-b").load() == null && !snapshot.exists(), "Credential change deletes old account cache");
             cache.save(data);
             check(new TaskCache(directory.toString(), "https://other.example/", "secret-a").load() == null, "Server change isolates cache");
@@ -477,15 +636,26 @@ public final class DonetickTest {
             code.set(200);
             client.act(1, 7, false);
             client.act(1, 7, true);
-            check(writes.get() == 2, "Complete and skip POST as selected user with proxy prefix");
+            check(writes.get() == 2, "Complete and skip POST as the chosen actor with proxy prefix");
             fails(() -> client.act(1, -1, false), "Select");
             fails(() -> client.act(1, 0, true), "Select");
-            check(writes.get() == 2, "All and Unassigned never submit actions");
-            code.set(403);
-            fails(() -> client.act(1, 7, false), "impersonation");
+            check(writes.get() == 2, "Filter IDs cannot be sent as actors");
+            for (int status : new int[]{401, 403, 429, 408, 500}) {
+                code.set(status);
+                try {
+                    client.act(1, 7, false);
+                    throw new AssertionError("Expected a failed POST");
+                } catch (IOException error) {
+                    boolean rejected = status == 401 || status == 403 || status == 429;
+                    check((error instanceof DonetickClient.Rejected) == rejected,
+                        "Only definite refusals bypass the read after an uncertain write");
+                    if (status == 403) check(error.getMessage().contains("impersonation"),
+                        "Denied writes explain impersonation permissions");
+                }
+            }
             code.set(302);
             fails(() -> client.act(1, 7, true), "302");
-            check(writes.get() == 4, "Failed writes are not retried");
+            check(writes.get() == 8, "Failed writes are not retried");
             fails(() -> new DonetickClient("file:///etc/passwd", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://user:pass@example.com", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://example.com?token=t", "t"), "valid http(s)");

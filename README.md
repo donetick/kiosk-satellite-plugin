@@ -6,8 +6,7 @@ A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 
 - **Today** opens by default with overdue chores and the rest of the day's tasks. **Agenda** also shows Tomorrow, Later and No due date. Tap a heading to collapse or expand it.
 - Choose a person from the sidebar on roomy tablets or the horizontal strip on short and narrow screens. Photos or initials identify each person. The selection carries across tabs and counts reflect the current tab.
-- **Everyone** shows the whole circle. **Unassigned** shows chores without an owner.
-- Complete or Skip a task as the selected user, with confirmation. Everyone and Unassigned can't submit actions.
+- **Everyone** shows all visible chores. **Anyone** shows shared chores without an owner. Complete or skip a chore from either view and choose who gets credit.
 - Auto-refreshes every 60 seconds (configurable), with cached-first startup so last-known tasks show instantly while refreshing.
 - Kiosk Satellite provides the header, tabs, Refresh action and navigation. The board follows the kiosk's light or dark theme.
 - Optional: auto-select a user's tasks from Kiosk's face recognition, with a confirmation prompt before switching.
@@ -47,6 +46,16 @@ ks://plugin/donetick/refresh
 
 Access is controlled per role under **Settings → Users & Roles → Plugin views**. Opening the board wakes the display and dismisses the screensaver (requires `host.control`).
 
+## Complete or skip a chore
+
+For a shared chore like “Water lemon tree”, tap **Complete** in **Everyone** or **Anyone**. Choose an active circle member and tap **Complete as Maya** to confirm for Maya. **Skip** uses the same flow. Choosing a person here keeps the board on the current filter and sends no reassignment request.
+
+In **Everyone** and **Anyone**, the board suggests a recognized member when recognition is enabled and stable, then falls back to the current assignee. If neither is available, choose someone before confirming. In a person's own view, confirmation always uses that person.
+
+Only active members returned by Donetick can act. An unknown owner can still appear as “User 42” in the filters. Older cached lists must refresh once before the board can tell which people are active members.
+
+If the person, account, member list or task changes while you choose, the board closes the confirmation. A routine refresh with the same task and members preserves your choice. If the server times out, the plugin refreshes the list without repeating the action. Check the task before trying again. **Refresh** only reads data.
+
 ## Face recognition filtering (optional)
 
 Off by default. When enabled, Kiosk's face recognition can auto-select a user's tasks.
@@ -58,7 +67,7 @@ Off by default. When enabled, Kiosk's face recognition can auto-select a user's 
 
 A person must be recognized as primary for 3 seconds before anything happens, and switching away from an already-selected user requires a confirmation tap ("Switch tasks?") that expires after 5 seconds. Manual taps always override automatic selection.
 
-This feature only reads identity events already produced by Kiosk — it never touches the camera or stores biometric data, and nothing is sent to Donetick beyond the selected user ID.
+This feature only reads identity events already produced by Kiosk. The plugin never touches the camera or stores biometric data. Recognition alone never completes or skips a chore.
 
 ## API and security
 

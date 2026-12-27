@@ -30,7 +30,7 @@ final class Format {
     /** The header's one-line answer to "whose tasks am I looking at". */
     static String filterTitle(int selected, String name) {
         if (selected == -1) return "Everyone’s tasks";
-        if (selected == 0) return "Unassigned tasks";
+        if (selected == 0) return "Tasks for Anyone";
         return possessive(name) + " tasks";
     }
 
@@ -71,7 +71,7 @@ final class Format {
     static String emptyDetail(AgendaGroups.Mode mode, int selected, String name) {
         if (mode == AgendaGroups.Mode.TODAY) {
             if (selected == -1) return "No tasks are overdue or due today.";
-            if (selected == 0) return "No unassigned tasks are overdue or due today.";
+            if (selected == 0) return "No tasks for Anyone are overdue or due today.";
             return name + " has no tasks overdue or due today.";
         }
         if (selected == -1) return "No incomplete tasks for anyone in this circle.";

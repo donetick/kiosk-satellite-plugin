@@ -20,6 +20,7 @@ import android.widget.*;
 import java.text.DateFormat;
 import java.util.*;
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import me.jxl.kiosk.plugins.KsTheme;
 import me.jxl.kiosk.plugins.KsViewContext;
 
@@ -32,8 +33,11 @@ final class TaskBoard extends LinearLayout {
     private int selected;
     private boolean automatic, busy;
     private final IntConsumer selection;
-    interface TaskAction { void run(TaskData.Task task, int owner, boolean skip); }
-    private final TaskAction action;
+    private final IntSupplier recognizedMember;
+    private TaskConfirmation confirmation;
+    private TaskAction.Context actionContext;
+    interface Submit { void run(TaskAction action, int actor); }
+    private final Submit submit;
     private boolean actionBusy;
     private int activeTask = -1;
     private boolean activeSkip;
@@ -74,14 +78,16 @@ final class TaskBoard extends LinearLayout {
         }
     };
     TaskBoard(Context context, KsTheme theme, String layoutClass, int selected, AgendaGroups.Mode mode,
-              IntConsumer selection, Runnable refresh, TaskAction action) {
+              IntConsumer selection, Runnable refresh, IntSupplier recognizedMember, Submit submit) {
         super(context);
         this.theme = theme; this.layoutClass = layoutClass; this.selected = selected; this.mode = mode;
-        this.selection = selection; this.refresh = refresh; this.action = action;
+        this.selection = selection; this.refresh = refresh; this.submit = submit;
+        this.recognizedMember = recognizedMember;
         build(); render();
     }
     void setMode(AgendaGroups.Mode mode) {
         if (this.mode == mode) return;
+        invalidateActions();
         this.mode = mode;
         revealSelection = true;
         renderRows();
@@ -89,13 +95,13 @@ final class TaskBoard extends LinearLayout {
     }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); clock.run(); }
     @Override protected void onDetachedFromWindow() {
-        removeCallbacks(clock); removeCallbacks(hideSuccess);
-        successTitle = ""; successTask = ""; renderFeedback();
+        invalidateActions();
+        removeCallbacks(clock);
         stopCountdown();
         super.onDetachedFromWindow();
     }
-    void actionSucceeded(String task, boolean skip) {
-        successTitle = skip ? "Task skipped" : "Task completed";
+    void actionSucceeded(String task, String actor, boolean skip) {
+        successTitle = (skip ? "Skipped by " : "Completed by ") + actor;
         successTask = task;
         removeCallbacks(hideSuccess);
         renderFeedback();
@@ -107,7 +113,7 @@ final class TaskBoard extends LinearLayout {
         successBar.setVisibility(visible ? VISIBLE : GONE);
         successHeading.setText(successTitle); successMessage.setText(successTask);
     }
-    void restyle(KsTheme theme) { this.theme = theme; build(); render(); }
+    void restyle(KsTheme theme) { dismissConfirmation(); this.theme = theme; build(); render(); }
     void setLayoutClass(String layoutClass) {
         this.layoutClass = layoutClass;
         revealSelection = true;
@@ -199,10 +205,17 @@ final class TaskBoard extends LinearLayout {
         for (Chip chip : chipViews) chip.applyPhoto();
         if (!promptPerson.isEmpty()) renderPrompt();
     }
-    void update(TaskData data, String status, Map<String, Bitmap> photos, int selected, boolean automatic, boolean busy) {
+    void update(TaskAction.Context context, TaskData data, String status, Map<String, Bitmap> photos,
+                int selected, boolean automatic, boolean busy) {
+        if (actionContext != context || this.selected != selected) invalidateActions();
+        actionContext = context;
+        if (confirmation != null && confirmation.action.resolve(context, data, selected) == null)
+            dismissConfirmation();
         boolean unchanged = this.data == data && this.status.equals(status) && this.selected == selected
             && this.automatic == automatic && this.busy == busy;
         boolean switched = this.selected != selected && this.data != null;
+        // On compact screens the notice is a list header and can be above the visible tasks.
+        boolean revealError = compact && !this.status.equals(status) && !Format.isProgress(status);
         this.selected = selected; this.automatic = automatic; this.busy = busy;
         this.data = data; this.status = status; this.photos = photos;
         if (selected > 0 && data != null) {
@@ -213,6 +226,14 @@ final class TaskBoard extends LinearLayout {
         if (unchanged) updatePhotos(photos);
         else {
             render();
+            if (revealError) {
+                // The action-state update also rebinds the adapter. Scroll after both updates.
+                ListView list = taskList;
+                list.post(() -> {
+                    if (taskList == list && noticeCard.getVisibility() == VISIBLE)
+                        list.setSelectionFromTop(0, 0);
+                });
+            }
             // A recognized switch changes the list under the user's eyes; fade it the way a tap does.
             if (switched) fadeList();
         }
@@ -227,15 +248,35 @@ final class TaskBoard extends LinearLayout {
         actionBusy = busy; activeTask = taskId; activeSkip = skip; renderRows();
     }
     private void confirm(TaskData.Task task, boolean skip) {
-        if (actionBusy || selected <= 0 || data == null) return;
-        final int actor = selected;
-        new android.app.AlertDialog.Builder(getContext())
-            .setTitle((skip ? "Skip" : "Complete") + " task?")
-            .setMessage(task.name + "\nAs " + data.ownerName(actor))
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton(skip ? "Skip" : "Complete", (dialog, which) -> {
-                if (!actionBusy && selected == actor) action.run(task, actor, skip);
-            }).show();
+        if (actionBusy || confirmation != null || data == null || !isShown()) return;
+        List<TaskData.Person> choices = data.eligibleActors(task, selected);
+        if (choices.isEmpty()) return;
+        clearSuccess();
+        TaskAction action = new TaskAction(actionContext, data, task, selected, skip);
+        TaskData.Person suggestion = data.suggestedActor(task, selected, recognizedMember.getAsInt());
+        TaskConfirmation dialog = new TaskConfirmation(this, theme, action,
+            choices, suggestion, photos, actor -> {
+                if (!actionBusy && isShown() && action.canSubmit(actionContext, data, selected, actor))
+                    submit.run(action, actor);
+            });
+        confirmation = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (confirmation == dialog) confirmation = null;
+        });
+        dialog.show();
+    }
+    void invalidateActions() {
+        if (actionContext != null) actionContext.invalidate();
+        dismissConfirmation();
+        clearSuccess();
+    }
+    private void clearSuccess() {
+        removeCallbacks(hideSuccess);
+        hideSuccess.run();
+    }
+    private void dismissConfirmation() {
+        if (confirmation != null) confirmation.dismiss();
+        confirmation = null;
     }
     private int px(float value) { return theme.px(value); }
     private LinearLayout line(int orientation) {
@@ -318,13 +359,14 @@ final class TaskBoard extends LinearLayout {
         noticeCard = line(HORIZONTAL); noticeCard.setGravity(Gravity.CENTER_VERTICAL);
         noticeCard.setPadding(px(14), px(compact ? 8 : 10), px(10), px(compact ? 8 : 10));
         notice = text(status, 14, 400, "onSurfaceVariant");
+        notice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         noticeCard.addView(notice, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
-        retryButton = button("Retry", refresh);
+        retryButton = button("Refresh", refresh);
         noticeCard.addView(retryButton, new LayoutParams(LayoutParams.WRAP_CONTENT, px(48)));
         LayoutParams noticeParams = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         noticeParams.bottomMargin = px(8);
         agendaHeader.addView(noticeCard, noticeParams);
-        actionHint = text("", 14, 400, "onSurfaceVariant");
+        actionHint = text("No active circle members available.", 14, 400, "onSurfaceVariant");
         actionHint.setPadding(px(4), px(4), px(4), px(4));
         column.addView(actionHint, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         taskList = new ListView(getContext());
@@ -395,6 +437,7 @@ final class TaskBoard extends LinearLayout {
         successBar.addView(check, new LayoutParams(px(48), px(48)));
         LinearLayout message = line(VERTICAL); message.setPadding(px(12), 0, 0, 0);
         successHeading = text("", 18, 600, "onSurface"); message.addView(successHeading);
+        successHeading.setMaxLines(2); successHeading.setEllipsize(TextUtils.TruncateAt.END);
         successMessage = text("", 14, 400, "onSurfaceVariant");
         successMessage.setMaxLines(2); successMessage.setEllipsize(TextUtils.TruncateAt.END);
         message.addView(successMessage);
@@ -423,7 +466,7 @@ final class TaskBoard extends LinearLayout {
             addChip(-1, "Everyone", "");
             if (data != null) {
                 for (TaskData.Person person : data.people) addChip(person.id, person.name, person.image);
-                if (selected == 0 || data.count(0) > 0) addChip(0, "Unassigned", "");
+                if (selected == 0 || data.count(0) > 0) addChip(0, data.ownerName(0), "");
             }
         }
         // Keep the scroll position during a background refresh.
@@ -478,7 +521,7 @@ final class TaskBoard extends LinearLayout {
         boolean failed = !Format.isProgress(status);
         noticeCard.setVisibility(failed ? VISIBLE : GONE);
         if (failed) {
-            notice.setText(status + (data != null ? " Showing last successful update." : ""));
+            notice.setText(status);
             theme.styleText(notice, 14, 400, "error");
             GradientDrawable card = background(
                 blend(theme.color("surface"), theme.color("error"), theme.isDark() ? .20f : .10f), 14, false);
@@ -493,7 +536,7 @@ final class TaskBoard extends LinearLayout {
         int[] colors = {0xff81b3e8, 0xffb69adf, 0xff7cc7ad, 0xffe4ae77, 0xffdf91aa, 0xff83c5d3};
         return colors[Math.floorMod(id, colors.length)];
     }
-    private int blend(int base, int overlay, float amount) {
+    static int blend(int base, int overlay, float amount) {
         return Color.rgb((int) (Color.red(base) * (1 - amount) + Color.red(overlay) * amount),
             (int) (Color.green(base) * (1 - amount) + Color.green(overlay) * amount),
             (int) (Color.blue(base) * (1 - amount) + Color.blue(overlay) * amount));
@@ -503,24 +546,14 @@ final class TaskBoard extends LinearLayout {
         final int id;
         private final String name, image;
         private final TextView label, total, check;
-        private final ImageView picture;
-        private final TextView initial;
+        private final MemberAvatar avatar;
         Chip(int id, String name, String image) {
             super(TaskBoard.this.getContext());
             this.id = id; this.name = name; this.image = image;
             setOrientation(HORIZONTAL); setGravity(Gravity.CENTER_VERTICAL);
             boolean sidebar = sidebarWidth > 0;
             int size = px(sidebar ? 36 : 32);
-            FrameLayout avatar = new FrameLayout(getContext());
-            avatar.setBackground(background(blend(theme.color("surface"), theme.color("onSurface"), .12f), 100, false));
-            avatar.setClipToOutline(true);
-            avatar.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            picture = new ImageView(getContext());
-            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            initial = text(id == 0 ? "?" : Format.initial(name), 16, 600, "onSurface");
-            initial.setGravity(Gravity.CENTER);
-            avatar.addView(picture, new FrameLayout.LayoutParams(size, size));
-            avatar.addView(initial, new FrameLayout.LayoutParams(size, size));
+            avatar = new MemberAvatar(getContext(), theme);
             addView(avatar, new LayoutParams(size, size));
             label = text(name, sidebar ? 16 : 15, 500, "onSurface");
             label.setMaxLines(sidebar ? 2 : 1); label.setEllipsize(TextUtils.TruncateAt.END);
@@ -541,6 +574,7 @@ final class TaskBoard extends LinearLayout {
             setFocusable(true);
             setOnClickListener(v -> {
                 if (selected == id) { revealSelectedChip(); return; }
+                invalidateActions();
                 selected = id;
                 selection.accept(id);
                 automatic = false;
@@ -550,10 +584,7 @@ final class TaskBoard extends LinearLayout {
             applyPhoto();
         }
         void applyPhoto() {
-            Bitmap bitmap = image.isEmpty() ? null : photos.get(image);
-            picture.setImageBitmap(bitmap);
-            picture.setVisibility(bitmap == null ? GONE : VISIBLE);
-            initial.setVisibility(bitmap == null ? VISIBLE : GONE);
+            avatar.bind(id == 0 ? "?" : name, image.isEmpty() ? null : photos.get(image));
         }
         void updateCount(int count) {
             total.setText(String.valueOf(count));
@@ -579,10 +610,7 @@ final class TaskBoard extends LinearLayout {
         String name = data == null ? "User " + selected : data.ownerName(selected);
         filterText.setText(Format.filterTitle(selected, name));
         badge.setVisibility(automatic && selected > 0 ? VISIBLE : GONE);
-        actionHint.setVisibility(selected <= 0 && !groups.sections.isEmpty() ? VISIBLE : GONE);
-        actionHint.setText(data != null && data.people.isEmpty()
-            ? "Only assigned tasks can be completed or skipped."
-            : "Choose a person to complete or skip their tasks.");
+        actionHint.setVisibility(data != null && data.members.isEmpty() && !groups.sections.isEmpty() ? VISIBLE : GONE);
         if (data == null) {
             // Placeholder rows while the first snapshot loads; a failure leaves the notice to speak for itself.
             boolean loading = busy || Format.isProgress(status);
@@ -828,8 +856,6 @@ final class TaskBoard extends LinearLayout {
             setAccessibilityLiveRegion(submitting ? ACCESSIBILITY_LIVE_REGION_POLITE : ACCESSIBILITY_LIVE_REGION_NONE);
             name.setText(task.name);
             SpannableStringBuilder meta = new SpannableStringBuilder();
-            // Switching to Everyone hides the controls but should leave the pending action visible.
-            if (submitting && selected <= 0) meta.append(progress).append("  ·  ");
             if (!late.isEmpty()) {
                 meta.append(late, new ForegroundColorSpan(theme.color("error")), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (!details.isEmpty()) meta.append("  ·  ");
@@ -838,7 +864,7 @@ final class TaskBoard extends LinearLayout {
             when.setText(meta);
             when.setVisibility(meta.length() == 0 ? GONE : VISIBLE);
 
-            actions.setVisibility(selected > 0 ? VISIBLE : GONE);
+            actions.setVisibility(data.eligibleActors(task, selected).isEmpty() ? GONE : VISIBLE);
             bindButton(complete, submitting && !activeSkip ? progress : "Complete", submitting && activeSkip);
             bindButton(skip, submitting && activeSkip ? progress : "Skip", submitting && !activeSkip);
         }
@@ -846,7 +872,7 @@ final class TaskBoard extends LinearLayout {
         private void bindButton(Button control, String label, boolean hidden) {
             control.setVisibility(hidden ? GONE : VISIBLE);
             control.setText(label);
-            control.setEnabled(selected > 0 && !actionBusy);
+            control.setEnabled(!actionBusy);
             control.setAlpha(control.isEnabled() || activeTask == task.id ? 1f : .45f);
             control.setContentDescription(label + " " + task.name);
         }

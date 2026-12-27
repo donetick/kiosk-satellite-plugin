@@ -7,6 +7,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 
 final class DonetickClient {
+    /** Explicit refusal. A timeout or server error could instead follow a committed write. */
+    static final class Rejected extends IOException {
+        Rejected(String message) { super(message); }
+    }
     final URL base;
     private final String token;
     DonetickClient(String address, String token) throws IOException {
@@ -44,10 +48,10 @@ final class DonetickClient {
     private String json(String path) throws IOException {
         return new String(request(new URL(base, path), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
     }
-    void act(int task, int owner, boolean skip) throws IOException {
-        if (task <= 0 || owner <= 0) throw new IOException("Select a Donetick user before changing a task.");
+    void act(int task, int actor, boolean skip) throws IOException {
+        if (task <= 0 || actor <= 0) throw new IOException("Select a Donetick user before changing a task.");
         request(new URL(base, "api/v1/chores/" + task + (skip ? "/skip" : "/do")), true,
-                4 * 1024 * 1024, "POST", owner);
+                4 * 1024 * 1024, "POST", actor);
     }
     byte[] avatar(String path) throws IOException {
         URL url = new URL(base, path);
@@ -63,11 +67,11 @@ final class DonetickClient {
     private byte[] request(URL url, boolean authenticated, int limit) throws IOException {
         return request(url, authenticated, limit, "GET", 0);
     }
-    private byte[] request(URL url, boolean authenticated, int limit, String method, int owner) throws IOException {
+    private byte[] request(URL url, boolean authenticated, int limit, String method, int actor) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
         connection.setRequestMethod(method);
-        if (owner > 0) connection.setRequestProperty("X-Impersonate-User-ID", Integer.toString(owner));
+        if (actor > 0) connection.setRequestProperty("X-Impersonate-User-ID", Integer.toString(actor));
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(10000);
         // Never forward an API token to a redirect target.
@@ -82,9 +86,11 @@ final class DonetickClient {
                 try (OutputStream out = connection.getOutputStream()) { out.write("{}".getBytes(StandardCharsets.UTF_8)); }
             }
             int code = connection.getResponseCode();
-            if (code == 401) throw new IOException("Donetick rejected the API token (401). Check plugin settings.");
-            if (code == 403) throw new IOException("Donetick denied access (403). Check Plus access, token permissions, and admin/manager impersonation rights.");
-            if (code == 429) throw new IOException("Donetick rate limit reached. Increase the refresh interval.");
+            if (code == 401) throw new Rejected("Donetick rejected the API token (401). Check plugin settings.");
+            if (code == 403) throw new Rejected("Donetick denied access (403). Check Plus access, token permissions, and admin/manager impersonation rights.");
+            if (code == 429) throw new Rejected("Donetick rate limit reached. Increase the refresh interval.");
+            if (actor > 0 && code >= 400 && code < 500 && code != 408)
+                throw new Rejected("Donetick rejected the action (HTTP " + code + "). Refresh and check the task.");
             if (code < 200 || code >= 300) throw new IOException("Donetick request failed (HTTP " + code + "). Check the server URL and API availability.");
             if (connection.getContentLengthLong() > limit) throw new IOException("Donetick response is too large.");
             try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
