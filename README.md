@@ -29,7 +29,7 @@ The active filter is stated in more than one way at once, so there is never a qu
 
 ## Requirements
 
-- Kiosk Satellite **2026.12.20 or newer**, on a device with a screen; Android 7/API 24 or newer.
+- Kiosk Satellite **2026.12.29 or newer** (the first release with plugin views), on a device with a screen; Android 7/API 24 or newer.
 - A reachable Donetick server and an API token belonging to the circle you want to display.
 - Where scoped tokens are supported, grant **`chores:read`** and **`circle:read`**.
 - **Donetick's external circle-members endpoint currently requires Plus access.** This is enforced by Donetick, including its external API middleware. A 403 may mean missing Plus access, missing token scopes or the wrong token circle. Check your server's version/configuration.
@@ -72,7 +72,13 @@ ks://plugin/donetick/refresh
 
 Assign **Toggle Donetick tasks** to a gesture to open and close the board with the same gesture. Show always opens (or keeps open); Hide always closes.
 
-The board is a native, full-screen overlay. Opening it dismisses the active screensaver, wakes the display and resets the idle timer (requires the declared `host.control` permission; review/trust the added permission when updating). The screensaver can still return normally after inactivity. Close or Android Back dismisses the board without disabling background refresh. It respects the host's menu/lockdown layering. User selection lasts for the current plugin session and resets to Everyone when configuration changes.
+The board is a native, full-screen **plugin view**, listed alongside Calendar, To-do and Music Library. Place it in the Compass cross, add it as a Quick Controls tile, open it from a gesture or link to it directly:
+
+```text
+ks://view/donetick/tasks
+```
+
+Access is controlled per role under **Settings > Users & Roles** with the **Plugin views** permission. Opening the board dismisses the active screensaver, wakes the display and resets the idle timer (requires the declared `host.control` permission; review/trust the added permission when updating). The screensaver can still return normally after inactivity. Close or Android Back dismisses the board without disabling background refresh. User selection lasts for the current plugin session and resets to Everyone when configuration changes.
 
 ## Optional recognized-person filtering
 
@@ -91,7 +97,7 @@ Repeated events do not extend or repeat a prompt. A person must stop being prima
 
 Unknown/unmapped people never select a user. If recognition clears, becomes unmapped, or is disabled, an automatic selection returns to Everyone after the configured departure delay. Recognizing a mapped person during that delay cancels the reset. Kiosk itself may take a few seconds to clear recognition. Tapping a user, Unassigned or Everyone overrides automatic selection and cancels any pending prompt; manual selections do not time out, and another recognized person still needs a Switch tap to replace them.
 
-Turning the toggle off restores ordinary manual filtering and resets to Everyone. No recognition subscription is used while off. The manifest still declares `host.read` and `vision.match` so Kiosk can show the permissions before installation. Kiosk Satellite 2026.12.20 or newer is required even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Face images and Home Assistant person IDs are not sent to Donetick. Task actions send the selected Donetick user ID. Face selection is personalization, not authentication; Everyone and manual user filters remain accessible, so only enable this on a trusted shared kiosk.
+Turning the toggle off restores ordinary manual filtering and resets to Everyone. No recognition subscription is used while off. The manifest still declares `host.read` and `vision.match` so Kiosk can show the permissions before installation. Kiosk Satellite 2026.12.29 or newer is required even if the feature is off. The plugin reads identity events only: it never starts the camera, receives face images, or stores biometric data. Face images and Home Assistant person IDs are not sent to Donetick. Task actions send the selected Donetick user ID. Face selection is personalization, not authentication; Everyone and manual user filters remain accessible, so only enable this on a trusted shared kiosk.
 
 ## API and security
 

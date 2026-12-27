@@ -19,6 +19,7 @@ public final class DonetickPlugin implements KioskPlugin {
     private volatile Session session;
     private TaskBoard board; // main thread only
     private volatile boolean visible;
+    private final AtomicBoolean opening = new AtomicBoolean();
     private volatile int selected = -1;
 
     private static final class Session {
@@ -42,10 +43,51 @@ public final class DonetickPlugin implements KioskPlugin {
         boolean faceEventSeen;
         Runnable faceTimer;
     }
+    static final String VIEW_KEY = "tasks";
+    static final String VIEW_ID = "donetick/" + VIEW_KEY;
+
     @Override public void start(PluginHost host, Map<String, Object> settings) {
         this.host = host;
+        try {
+            host.registerView(VIEW_KEY, new BoardFactory());
+        } catch (UnsupportedOperationException | LinkageError olderHost) {
+            host.status("Plugin views need Kiosk Satellite 2026.12.29 or later.", true);
+        }
         configure(settings);
         if (Boolean.TRUE.equals(settings.get("showOnStart"))) show();
+    }
+
+    /** Builds the board inside the shared KS view shell. Every callback runs on the main thread. */
+    private final class BoardFactory implements PluginViewFactory {
+        @Override public View create(Context context, KsTheme theme, KsViewContext viewContext) {
+            TaskBoard view = new TaskBoard(context, theme, selected,
+                owner -> manualSelection(owner), () -> executeSafe("refresh"), viewContext::close,
+                (task, owner, skip) -> act(task, owner, skip));
+            board = view;
+            Session s = session;
+            if (s != null) {
+                view.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
+                view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
+                    s.acting.get() ? s.activeTask : -1, s.activeSkip);
+                // Wait until attachment before offering a confirmation.
+                view.post(() -> { if (board == view) syncFace(s); });
+            }
+            return view;
+        }
+        @Override public void onThemeChanged(View view, KsTheme theme) { ((TaskBoard) view).restyle(theme); }
+        @Override public void onShow(View view, List<String> args) {
+            visible = true;
+            opening.set(false);
+            Session s = session;
+            if (s != null) syncFace(s);
+        }
+        @Override public void onHide(View view) {
+            visible = false;
+            dismissFacePrompt();
+        }
+        @Override public void onDestroy(View view) {
+            if (board == view) { board = null; visible = false; dismissFacePrompt(); }
+        }
     }
     @Override public void configure(Map<String, Object> settings) {
         Session old = session;
@@ -284,39 +326,23 @@ public final class DonetickPlugin implements KioskPlugin {
     private void show() {
         PluginHost h = host;
         if (h == null) return;
-        // Opening an overlay alone leaves it underneath an active screensaver.
+        // Opening the view alone leaves it underneath an active screensaver.
         try {
             h.executeCommand("stopScreensaver", Collections.emptyMap(), (ok, data, error) -> {
                 if (!ok && host == h) h.log("Unable to dismiss screensaver: " + error);
             });
         } catch (RuntimeException ignored) { /* Still allow the board on older hosts. */ }
         if (visible) { publish(session); return; }
-        visible = true;
+        // onShow sets visible, so guard the gap between asking and the view appearing.
+        if (!opening.compareAndSet(false, true)) return;
         try {
-            OverlaySpec spec = OverlaySpec.fullScreen().layer(OverlaySpec.LAYER_VIEWS)
-                .enter(OverlaySpec.FADE).exit(OverlaySpec.FADE).transitionDuration(220);
-            h.showOverlay("tasks", spec, new OverlayFactory() {
-                @Override public View create(Context context, KsTheme theme) {
-                    TaskBoard view = new TaskBoard(context, theme, selected,
-                        owner -> manualSelection(owner), () -> executeSafe("refresh"), () -> executeSafe("hide"),
-                        (task, owner, skip) -> act(task, owner, skip));
-                    board = view;
-                    Session s = session;
-                    if (s != null) {
-                        view.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
-                        view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
-                            s.acting.get() ? s.activeTask : -1, s.activeSkip);
-                        // Wait until attachment before offering a confirmation.
-                        view.post(() -> { if (board == view) syncFace(s); });
-                    }
-                    return view;
-                }
-                @Override public void onThemeChanged(View view, KsTheme theme) { ((TaskBoard) view).restyle(theme); }
-                @Override public void onDestroy(View view) {
-                    if (board == view) { board = null; dismissFacePrompt(); }
-                }
+            h.executeCommand("openPluginView", Collections.singletonMap("id", VIEW_ID), (ok, data, error) -> {
+                opening.set(false);
+                if (!ok && host == h) h.log("Unable to open the task board: " + error);
             });
-        } catch (IllegalStateException ignored) { visible = false; }
+        } catch (RuntimeException | LinkageError ignored) {
+            opening.set(false); /* Older hosts have no plugin views. */
+        }
     }
     private void executeSafe(String command) {
         try { execute(command, Collections.emptyMap()); } catch (IllegalStateException ignored) { }
@@ -330,8 +356,11 @@ public final class DonetickPlugin implements KioskPlugin {
         else if ("show".equals(command)) show();
         else if ("hide".equals(command)) {
             visible = false;
+            opening.set(false);
             main.post(this::dismissFacePrompt);
-            h.hideOverlay("tasks");
+            try {
+                h.executeCommand("hidePluginView", Collections.singletonMap("id", VIEW_ID), (ok, data, error) -> { });
+            } catch (RuntimeException | LinkageError ignored) { /* Older hosts have no plugin views. */ }
         }
         else if ("refresh".equals(command)) {
             Session s = session;
@@ -342,10 +371,6 @@ public final class DonetickPlugin implements KioskPlugin {
     }
     @Override public void onEvent(String event, Map<String, Object> payload) {
         if ("settings.choices".equals(event) && "faceMappings.owner".equals(payload.get("key"))) refreshChoices(payload);
-        if ("overlay.closed".equals(event) && "tasks".equals(payload.get("key"))) {
-            visible = false;
-            main.post(this::dismissFacePrompt);
-        }
         if ("ks.vision.match".equals(event)) {
             Session s = session;
             if (s == null || !s.focus.enabled) return;
@@ -358,8 +383,14 @@ public final class DonetickPlugin implements KioskPlugin {
         }
     }
     @Override public void stop() {
+        PluginHost h = host;
+        if (h != null) {
+            try { h.unregisterView(VIEW_KEY); }
+            catch (RuntimeException | LinkageError ignored) { /* Older hosts have no plugin views. */ }
+        }
         host = null;
         visible = false;
+        opening.set(false);
         Session s = session;
         session = null;
         if (s != null) s.cancel();

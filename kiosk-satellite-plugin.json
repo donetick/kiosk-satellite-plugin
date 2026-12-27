@@ -5,13 +5,22 @@
   "name": "Donetick Tasks",
   "version": "0.2.0",
   "minAndroidSdk": 24,
-  "minAppVersion": "2026.12.20",
+  "minAppVersion": "2026.12.29",
   "entryClass": "com.donetick.kiosk.DonetickPlugin",
   "description": "A family task board with avatar filters and chores ordered by due date.",
   "author": "Donetick",
   "icon": "icon.png",
   "license": "Apache-2.0",
-  "capabilities": ["overlay", "host.read", "host.control", "vision.match"],
+  "capabilities": ["view", "host.read", "host.control", "vision.match"],
+  "views": [
+    {
+      "key": "tasks",
+      "title": "Donetick Tasks",
+      "icon": "mdi:checkbox-marked-circle-outline",
+      "layout": "standard",
+      "quickControls": true
+    }
+  ],
   "settings": [
     {"key": "url", "title": "Donetick URL", "type": "string", "default": "https://api.donetick.com"},
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
