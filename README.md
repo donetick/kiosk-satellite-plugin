@@ -139,7 +139,7 @@ Auth uses Donetick's `secretkey` header. Use HTTPS when possible. The plugin val
 
 ## Development
 
-See the [roadmap](roadmap.md) for the planned changes and verification steps.
+See the [roadmap](roadmap.md) for the changes in this release and verification steps.
 
 Requires Python 3, JDK 17+, and the Android SDK (platform 35 + build-tools). No Gradle install needed.
 
@@ -159,7 +159,7 @@ python3 tools/bump_version.py minor   # 0.1.2 -> 0.2.0
 python3 tools/bump_version.py major   # 0.1.2 -> 1.0.0
 ```
 
-Push a version tag (`v0.1.0`) to trigger `.github/workflows/build.yml`, which tests, builds, and attaches release assets automatically.
+Commit the version bump and push the release commit and matching tag (for example, `v0.4.0`). Publish a GitHub release for that tag to trigger [the release workflow](.github/workflows/build.yml). It runs the tests, builds the plugin and attaches the ZIP, checksum and manifest.
 
 ## License
 
