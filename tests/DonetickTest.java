@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.donetick.kiosk;
 
+import com.donetick.kiosk.AgendaGroups.Mode;
+import me.jxl.kiosk.plugins.KsTheme;
+import me.jxl.kiosk.plugins.KsViewContext;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpExchange;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,20 +33,46 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
-        model(); dates(); agendaGroups(); network(); faceFocus(); faceSwitch(); cache(); wording();
+        model(); dates(); agendaGroups(); familyLayout(); network(); faceFocus(); faceSwitch(); cache(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
+    private static void familyLayout() {
+        KsTheme theme = new KsTheme(false, 2f, Collections.emptyMap(), null);
+        int width = theme.px(640), height = theme.px(520);
+        int sidebar = TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_ROOMY, width, height);
+        check(sidebar > 0 && width - sidebar - theme.px(16 + 24) >= theme.px(360),
+            "A 640dp tablet fits the sidebar and a usable task column below the host header");
+        check(TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_SHORT, width, height) == 0
+            && TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_NARROW, width, height) == 0,
+            "Short and narrow layouts keep a horizontal strip");
+        check(TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_ROOMY, theme.px(540), height) == 0
+            && TaskBoard.sidebarWidth(theme, KsViewContext.LAYOUT_ROOMY, width, theme.px(360)) == 0,
+            "A constrained body falls back to a strip at the kiosk UI scale");
+    }
     private static void agendaGroups() {
-        long now = 100, tomorrow = 200, dayAfter = 300;
+        check(Mode.fromTab("today") == Mode.TODAY && Mode.fromTab("") == Mode.TODAY
+            && Mode.fromTab(null) == Mode.TODAY && Mode.fromTab("unknown") == Mode.TODAY,
+            "Today is the initial and fallback view");
+        check(Mode.fromTab("agenda") == Mode.AGENDA, "Honor a restored Agenda tab");
+
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long now = TaskData.parseDue("2026-03-08T01:00:00-05:00");
+        long tomorrow = TaskData.parseDue("2026-03-09T00:00:00-04:00");
+        long dayAfter = TaskData.parseDue("2026-03-10T00:00:00-04:00");
         List<TaskData.Task> tasks = Arrays.asList(
-            new TaskData.Task(1, 1, "Late", 99L),
-            new TaskData.Task(2, 1, "Now", 100L),
-            new TaskData.Task(3, 1, "Tonight", 199L),
-            new TaskData.Task(4, 1, "Tomorrow", 200L),
-            new TaskData.Task(5, 1, "Tomorrow night", 299L),
-            new TaskData.Task(6, 1, "Later", 300L),
-            new TaskData.Task(7, 1, "Undated", null));
-        List<AgendaGroups.Section> groups = AgendaGroups.build(tasks, now, tomorrow, dayAfter);
+            new TaskData.Task(1, 1, "Late", now - 86400000L),
+            new TaskData.Task(2, 1, "Now", now),
+            new TaskData.Task(3, 0, "Tonight", tomorrow - 1),
+            new TaskData.Task(4, 2, "Tomorrow", tomorrow),
+            new TaskData.Task(5, 1, "Tomorrow night", dayAfter - 1),
+            new TaskData.Task(6, 1, "Later", dayAfter),
+            new TaskData.Task(7, 0, "Undated", null));
+        AgendaGroups agenda = new AgendaGroups(tasks, Mode.AGENDA, -1, now, zone);
+        check(agenda.tomorrow == tomorrow && agenda.dayAfter == dayAfter
+            && agenda.tomorrow - agenda.today == 23 * 3600000L, "Use local midnights across spring forward");
+        check(agenda.count(-1) == 7 && agenda.count(1) == 4 && agenda.count(0) == 2,
+            "Agenda chips include future and undated tasks");
+        List<AgendaGroups.Section> groups = agenda.sections;
         check(groups.size() == 5, "Agenda has all five nonempty sections");
         for (int i = 0; i < groups.size(); i++)
             check(groups.get(i).name.equals(AgendaGroups.NAMES[i]), "Agenda sections follow due-date order");
@@ -53,10 +83,47 @@ public final class DonetickTest {
             "Tomorrow starts at its local midnight boundary");
         check(groups.get(3).tasks.get(0).id == 6, "Later starts at day-after-tomorrow boundary");
         check(groups.get(4).tasks.get(0).id == 7, "Undated chores have their own section");
-        check(AgendaGroups.build(Collections.emptyList(), now, tomorrow, dayAfter).isEmpty(),
+        SimpleDateFormat date = new SimpleDateFormat("MMM d", Locale.US);
+        SimpleDateFormat time = new SimpleDateFormat("HH:mm", Locale.US);
+        date.setTimeZone(zone); time.setTimeZone(zone);
+        check(Format.taskDetails(now, agenda, date, time, "Mo").equals("01:00 · Mo"),
+            "Today needs just the time and owner");
+        check(Format.taskDetails(tomorrow, agenda, date, time, "").equals("00:00"),
+            "Tomorrow in a person's list needs only the time");
+        check(Format.taskDetails(dayAfter, agenda, date, time, "Unassigned").equals("Mar 10 00:00 · Unassigned"),
+            "Later shows its local date and time");
+        check(Format.taskDetails(agenda.today - 1, agenda, date, time, "").equals("Mar 7 23:59"),
+            "An overdue task from a previous day keeps its date");
+        check(Format.taskDetails(null, agenda, date, time, "Mo").equals("Mo")
+            && Format.taskDetails(null, agenda, date, time, "").isEmpty(),
+            "Undated rows omit the repeated date heading and selected name");
+        check(new AgendaGroups(Collections.emptyList(), Mode.AGENDA, -1, now, zone).sections.isEmpty(),
             "Empty sections are omitted");
-        check(AgendaGroups.build(Collections.singletonList(tasks.get(5)), now, tomorrow, dayAfter).size() == 1,
-            "Filtered views contain only populated sections");
+        AgendaGroups today = new AgendaGroups(tasks, Mode.TODAY, -1, now, zone);
+        check(today.sections.size() == 2 && today.overdue == 1 && today.sections.get(1).tasks.size() == 2,
+            "Today shows overdue and due today, excluding the next midnight");
+        check(today.count(-1) == 3 && today.count(1) == 2 && today.count(0) == 1 && today.count(2) == 0,
+            "Today chip counts include only tasks in the visible date range");
+        AgendaGroups unassigned = new AgendaGroups(tasks, Mode.TODAY, 0, now, zone);
+        check(unassigned.sections.size() == 1 && unassigned.sections.get(0).tasks.get(0).id == 3
+            && unassigned.overdue == 0 && unassigned.count(-1) == 3,
+            "The owner filter changes rows and overdue count without narrowing the other chips");
+        AgendaGroups future = new AgendaGroups(tasks, Mode.AGENDA, 2, now, zone);
+        check(future.sections.size() == 1 && future.sections.get(0).tasks.get(0).id == 4
+            && new AgendaGroups(tasks, Mode.TODAY, 2, now, zone).sections.isEmpty(),
+            "The same owner can have only future tasks in Agenda and an empty Today");
+        AgendaGroups rollover = new AgendaGroups(tasks, Mode.TODAY, 2, tomorrow, zone);
+        check(rollover.count(-1) == 5 && rollover.count(2) == 1 && rollover.overdue == 0
+            && rollover.sections.get(0).name.equals("Today"),
+            "At midnight the same snapshot gains the new day's tasks and updates every chip");
+        long fall = TaskData.parseDue("2026-11-01T01:30:00-04:00");
+        AgendaGroups empty = new AgendaGroups(Collections.emptyList(), Mode.TODAY, -1, fall, zone);
+        check(empty.tomorrow - empty.today == 25 * 3600000L && empty.count(-1) == 0 && empty.sections.isEmpty(),
+            "Empty Today handles the long day when clocks fall back");
+        AgendaGroups skippedMidnight = new AgendaGroups(Collections.emptyList(), Mode.TODAY, -1,
+            TaskData.parseDue("2018-11-04T12:00:00-02:00"), TimeZone.getTimeZone("America/Sao_Paulo"));
+        check(skippedMidnight.tomorrow == TaskData.parseDue("2018-11-05T00:00:00-02:00"),
+            "A clock change at midnight does not shift the next day's cutoff");
     }
     private static Map<String, Object> mapping(String person, String owner) {
         Map<String, Object> row = new HashMap<>();
@@ -253,7 +320,7 @@ public final class DonetickTest {
 
         check(Format.lateFor(null, now).isEmpty(), "Undated is never late");
         check(Format.lateFor(now + 1, now).isEmpty(), "Future is never late");
-        check(Format.lateFor(now - 30000, now).equals("Just now"), "Under a minute");
+        check(Format.lateFor(now - 30000, now).equals("Overdue"), "Under a minute is still clearly late");
         check(Format.lateFor(now - 5 * 60000, now).equals("5 min late"), "Minutes");
         check(Format.lateFor(now - hour, now).equals("1 hour late"), "Singular hour");
         check(Format.lateFor(now - 5 * hour, now).equals("5 hours late"), "Plural hours");
@@ -262,10 +329,15 @@ public final class DonetickTest {
         check(Format.lateFor(now - 7 * day, now).equals("1 week late"), "Singular week");
         check(Format.lateFor(now - 30 * day, now).equals("4 weeks late"), "Plural weeks");
 
-        check(Format.emptyTitle(-1).equals("All clear"), "Empty title for everyone");
-        check(Format.emptyTitle(7).equals("Nothing to do"), "Empty title for a person");
-        check(Format.emptyDetail(7, "Mo").equals("Mo\u2019s list is empty."), "Empty detail names the person");
-        check(Format.emptyDetail(0, "").equals("Every task has an owner."), "Empty detail for unassigned");
+        check(Format.emptyTitle(Mode.AGENDA, -1).equals("All clear"), "Empty title for everyone");
+        check(Format.emptyTitle(Mode.AGENDA, 7).equals("Nothing to do"), "Empty title for a person");
+        check(Format.emptyDetail(Mode.AGENDA, 7, "Mo").equals("Mo\u2019s list is empty."), "Empty detail names the person");
+        check(Format.emptyDetail(Mode.AGENDA, 0, "").equals("Every task has an owner."), "Empty detail for unassigned");
+
+        check(Format.emptyTitle(Mode.TODAY, -1).contains("today"), "Empty Today does not imply an empty agenda");
+        check(Format.emptyDetail(Mode.TODAY, 7, "Mo").equals("Mo has no tasks overdue or due today."),
+            "Today names the person and date range");
+        check(Format.emptyDetail(Mode.TODAY, 0, "").contains("unassigned"), "Today names the unassigned filter");
 
         check(Format.chipDescription("Mo", 1, true).equals("Mo, 1 task, showing"), "Active chip is announced");
         check(Format.chipDescription("Mo", 4, false).equals("Mo, 4 tasks"), "Inactive chip description");

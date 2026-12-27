@@ -18,6 +18,13 @@
       "title": "Donetick Tasks",
       "icon": "mdi:checkbox-marked-circle-outline",
       "layout": "standard",
+      "tabs": [
+        {"id": "today", "label": "Today", "icon": "mdi:calendar-today"},
+        {"id": "agenda", "label": "Agenda", "icon": "mdi:calendar-month-outline"}
+      ],
+      "actions": [
+        {"id": "refresh", "label": "Refresh", "icon": "mdi:refresh", "primary": false}
+      ],
       "quickControls": true
     }
   ],

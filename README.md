@@ -4,11 +4,12 @@ A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 
 ## What it does
 
-- Shows chores as an agenda grouped by Overdue, Today, Tomorrow, Later and No due date. Tap a heading to collapse it.
-- Horizontally scrolling user chips (photo or initials) filter the board by owner. **Everyone** shows the whole circle; **Unassigned** appears when relevant.
+- **Today** opens by default with overdue chores and the rest of the day's tasks. **Agenda** also shows Tomorrow, Later and No due date. Tap a heading to collapse or expand it.
+- Choose a person from the sidebar on roomy tablets or the horizontal strip on short and narrow screens. Photos or initials identify each person. The selection carries across tabs and counts reflect the current tab.
+- **Everyone** shows the whole circle. **Unassigned** shows chores without an owner.
 - Complete or Skip a task as the selected user, with confirmation. Everyone and Unassigned can't submit actions.
 - Auto-refreshes every 60 seconds (configurable), with cached-first startup so last-known tasks show instantly while refreshing.
-- Matches Kiosk Satellite's native theme, typeface and ripple feedback. Adapts to a compact phone layout below 600dp wide.
+- Kiosk Satellite provides the header, tabs, Refresh action and navigation. The board follows the kiosk's light or dark theme.
 - Optional: auto-select a user's tasks from Kiosk's face recognition, with a confirmation prompt before switching.
 
 ## Requirements
@@ -66,6 +67,8 @@ Reads use `GET /eapi/v1/circle/members` and `GET /eapi/v1/chore`. Complete/Skip 
 Auth uses Donetick's `secretkey` header. HTTPS is recommended; TLS certs are validated normally. The last successful snapshot is cached in the host's private plugin data directory (no token, no photos) and is cleared when the server or credentials change.
 
 ## Development
+
+See the [roadmap](roadmap.md) for the planned changes and verification steps.
 
 Requires Python 3, JDK 17+, and the Android SDK (platform 35 + build-tools). No Gradle install needed.
 

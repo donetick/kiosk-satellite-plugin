@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.donetick.kiosk;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.Locale;
 
 /** Board wording, kept free of Android so it is covered by the JVM tests. */
@@ -38,11 +40,19 @@ final class Format {
         return overdue > 0 ? text + " · " + overdue + " overdue" : text;
     }
 
+    /** Today and Tomorrow headings supply the day. A single-owner filter supplies the name. */
+    static String taskDetails(Long due, AgendaGroups groups, DateFormat date, DateFormat time, String owner) {
+        if (due == null) return owner;
+        Date when = new Date(due);
+        String label = due < groups.today || due >= groups.dayAfter ? date.format(when) + " " : "";
+        return label + time.format(when) + (owner.isEmpty() ? "" : " · " + owner);
+    }
+
     /** How late a task is, at the coarsest useful unit. Empty when it is not overdue. */
     static String lateFor(Long due, long now) {
         if (due == null || due >= now) return "";
         long minutes = (now - due) / 60000L;
-        if (minutes < 1) return "Just now";
+        if (minutes < 1) return OVERDUE;
         if (minutes < 60) return minutes + " min late";
         long hours = minutes / 60;
         if (hours < 24) return hours + (hours == 1 ? " hour late" : " hours late");
@@ -53,9 +63,17 @@ final class Format {
     }
 
     /** The empty state's heading and detail, for a filter that has nothing left to do. */
-    static String emptyTitle(int selected) { return selected == -1 ? "All clear" : "Nothing to do"; }
+    static String emptyTitle(AgendaGroups.Mode mode, int selected) {
+        if (mode == AgendaGroups.Mode.TODAY) return "All clear for today";
+        return selected == -1 ? "All clear" : "Nothing to do";
+    }
 
-    static String emptyDetail(int selected, String name) {
+    static String emptyDetail(AgendaGroups.Mode mode, int selected, String name) {
+        if (mode == AgendaGroups.Mode.TODAY) {
+            if (selected == -1) return "No tasks are overdue or due today.";
+            if (selected == 0) return "No unassigned tasks are overdue or due today.";
+            return name + " has no tasks overdue or due today.";
+        }
         if (selected == -1) return "No incomplete tasks for anyone in this circle.";
         if (selected == 0) return "Every task has an owner.";
         return possessive(name) + " list is empty.";

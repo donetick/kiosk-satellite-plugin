@@ -9,6 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ManifestTest(unittest.TestCase):
+    def test_tasks_view_uses_native_tabs_and_refresh(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        view = next(v for v in manifest['views'] if v['key'] == 'tasks')
+        self.assertEqual(view['layout'], 'standard')
+        self.assertEqual([(tab['id'], tab['label']) for tab in view['tabs']],
+                         [('today', 'Today'), ('agenda', 'Agenda')])
+        self.assertEqual(view['actions'], [
+            {'id': 'refresh', 'label': 'Refresh', 'icon': 'mdi:refresh', 'primary': False}
+        ])
+
     def test_listing_icon_is_a_256_pixel_png(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
         self.assertEqual(manifest['icon'], 'icon.png')

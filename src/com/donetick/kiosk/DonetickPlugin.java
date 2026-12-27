@@ -60,8 +60,9 @@ public final class DonetickPlugin implements KioskPlugin {
     /** Builds the board inside the shared KS view shell. Every callback runs on the main thread. */
     private final class BoardFactory implements PluginViewFactory {
         @Override public View create(Context context, KsTheme theme, KsViewContext viewContext) {
-            TaskBoard view = new TaskBoard(context, theme, selected,
-                owner -> manualSelection(owner), () -> executeSafe("refresh"), viewContext::close,
+            TaskBoard view = new TaskBoard(context, theme, viewContext.layoutClass(), selected,
+                AgendaGroups.Mode.fromTab(viewContext.activeTab()),
+                owner -> manualSelection(owner), () -> executeSafe("refresh"),
                 (task, owner, skip) -> act(task, owner, skip));
             board = view;
             Session s = session;
@@ -75,6 +76,15 @@ public final class DonetickPlugin implements KioskPlugin {
             return view;
         }
         @Override public void onThemeChanged(View view, KsTheme theme) { ((TaskBoard) view).restyle(theme); }
+        @Override public void onLayoutChanged(View view, KsViewContext viewContext) {
+            ((TaskBoard) view).setLayoutClass(viewContext.layoutClass());
+        }
+        @Override public void onTabSelected(View view, String tabId) {
+            ((TaskBoard) view).setMode(AgendaGroups.Mode.fromTab(tabId));
+        }
+        @Override public void onAction(View view, String actionId) {
+            if (board == view && "refresh".equals(actionId)) executeSafe("refresh");
+        }
         @Override public void onShow(View view, List<String> args) {
             visible = true;
             opening.set(false);
