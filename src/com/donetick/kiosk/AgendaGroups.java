@@ -8,10 +8,10 @@ final class AgendaGroups {
     enum Mode {
         TODAY, AGENDA, FAMILY, WEEK;
 
+        String tabId() { return name().toLowerCase(Locale.ROOT); }
+
         static Mode fromTab(String id) {
-            if ("agenda".equals(id)) return AGENDA;
-            if ("family".equals(id)) return FAMILY;
-            if ("week".equals(id)) return WEEK;
+            for (Mode mode : values()) if (mode.tabId().equals(id)) return mode;
             return TODAY;
         }
 

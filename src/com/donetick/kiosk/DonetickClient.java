@@ -62,7 +62,7 @@ final class DonetickClient {
     TaskAction.Result act(int task, int actor, boolean skip) throws IOException {
         if (task <= 0 || actor <= 0) throw new IOException("Select a Donetick user before changing a task.");
         byte[] body = request(new URL(base, "api/v1/chores/" + task + (skip ? "/skip" : "/do")), true,
-                4 * 1024 * 1024, "POST", actor);
+                4 * 1024 * 1024, "{}".getBytes(StandardCharsets.UTF_8), actor);
         // /do also returns HTTP 200 for submissions awaiting approval. The response
         // is the updated chore (status resets to 0), not a history entry.
         try {
@@ -82,6 +82,20 @@ final class DonetickClient {
             throw new IOException(UNCONFIRMED, malformed);
         }
     }
+    TaskAction.Result create(QuickAdd task) throws IOException {
+        try {
+            byte[] body = request(new URL(base, "api/v1/chores/"), true, 1024 * 1024,
+                task.body().toString().getBytes(StandardCharsets.UTF_8), 0);
+            JSONTokener json = new JSONTokener(new String(body, StandardCharsets.UTF_8));
+            JSONObject reply = new JSONObject(json);
+            Object id = reply.opt("res");
+            if (json.nextClean() != 0 || reply.has("error") || !(id instanceof Integer || id instanceof Long)
+                    || ((Number) id).longValue() <= 0) throw new IOException(UNCONFIRMED);
+            return TaskAction.Result.ADDED;
+        } catch (JSONException malformed) {
+            throw new IOException(UNCONFIRMED, malformed);
+        }
+    }
     byte[] avatar(String path) throws IOException {
         URL url = new URL(base, path);
         if (!("https".equals(url.getProtocol()) || "http".equals(url.getProtocol()))
@@ -94,12 +108,12 @@ final class DonetickClient {
                 && (a.getPort() < 0 ? a.getDefaultPort() : a.getPort()) == (b.getPort() < 0 ? b.getDefaultPort() : b.getPort());
     }
     private byte[] request(URL url, boolean authenticated, int limit) throws IOException {
-        return request(url, authenticated, limit, "GET", 0);
+        return request(url, authenticated, limit, null, 0);
     }
-    private byte[] request(URL url, boolean authenticated, int limit, String method, int actor) throws IOException {
+    private byte[] request(URL url, boolean authenticated, int limit, byte[] post, int actor) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod(method);
+        connection.setRequestMethod(post == null ? "GET" : "POST");
         if (actor > 0) connection.setRequestProperty("X-Impersonate-User-ID", Integer.toString(actor));
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(10000);
@@ -108,20 +122,22 @@ final class DonetickClient {
         if (authenticated) connection.setRequestProperty("secretkey", token);
         connection.setRequestProperty("Accept", "application/json, image/*");
         try {
-            if ("POST".equals(method)) {
+            if (post != null) {
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", "application/json");
-                connection.setFixedLengthStreamingMode(2);
-                try (OutputStream out = connection.getOutputStream()) { out.write("{}".getBytes(StandardCharsets.UTF_8)); }
+                connection.setFixedLengthStreamingMode(post.length);
+                try (OutputStream out = connection.getOutputStream()) { out.write(post); }
             }
             int code = connection.getResponseCode();
             if (code == 401) throw new Rejected("Donetick rejected the API token (401). Check plugin settings.");
+            if (code == 403 && post != null && actor == 0)
+                throw new Rejected("Donetick denied Quick Add (403). Check the token’s chores:write permission.");
             if (code == 403) throw new Rejected("Donetick denied access (403). Check Plus access, token permissions, and admin/manager impersonation rights.");
             if (code == 429) throw new Rejected("Donetick rate limit reached. Increase the refresh interval.");
-            if (actor > 0 && code >= 400 && code < 500 && code != 408)
+            if (post != null && code >= 400 && code < 500 && code != 408)
                 throw new Rejected("Donetick rejected the action (HTTP " + code + "). Refresh and check the task.");
             if (code < 200 || code >= 300) throw new IOException("Donetick request failed (HTTP " + code + "). Check the server URL and API availability.");
-            if (actor > 0 && code != HttpURLConnection.HTTP_OK) throw new IOException(UNCONFIRMED);
+            if (post != null && code != HttpURLConnection.HTTP_OK) throw new IOException(UNCONFIRMED);
             if (connection.getContentLengthLong() > limit) throw new IOException("Donetick response is too large.");
             try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];

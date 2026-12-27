@@ -3,14 +3,16 @@ package com.donetick.kiosk;
 
 import java.util.*;
 
-/** Pure configuration and recognition policy; never receives camera data. */
+/** Profile and recognition filters share a Home Assistant person mapping. */
 final class FaceFocus {
-    final boolean enabled;
+    final boolean profiles, enabled;
     final long resetMillis;
     final Map<String, Integer> owners = new HashMap<>();
 
     FaceFocus(Map<String, Object> settings) {
-        enabled = Boolean.TRUE.equals(settings.get("faceFocus"));
+        profiles = Boolean.TRUE.equals(settings.get("profileFocus"));
+        // Never subscribe to vision while following profiles, even for guests.
+        enabled = !profiles && Boolean.TRUE.equals(settings.get("faceFocus"));
         Object delay = settings.get("faceResetSeconds");
         double seconds = delay instanceof Number ? ((Number) delay).doubleValue() : 30;
         resetMillis = (long) ((Double.isFinite(seconds) ? Math.max(5, Math.min(300, seconds)) : 30) * 1000);
@@ -31,6 +33,16 @@ final class FaceFocus {
             } catch (NumberFormatException ignored) { }
         }
         for (String key : duplicates) owners.remove(key); // Ambiguous mappings never select a person.
+    }
+
+    /** A known non-guest profile is required for card previews and Quick Add. */
+    static String nonGuestId(Map<?, ?> user) {
+        if (user == null || !Boolean.FALSE.equals(user.get("isGuest"))) return "";
+        Object id = user.get("id"), role = user.get("role");
+        Object roleId = role instanceof Map ? ((Map<?, ?>) role).get("id") : null;
+        if (!(roleId instanceof Number || roleId instanceof String) || roleId.toString().trim().isEmpty()) return "";
+        String value = id instanceof String || id instanceof Number ? id.toString().trim() : "";
+        return "guest".equalsIgnoreCase(value) ? "" : value;
     }
 
     String person(Map<String, Object> state) {

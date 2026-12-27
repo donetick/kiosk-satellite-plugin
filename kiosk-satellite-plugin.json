@@ -11,7 +11,23 @@
   "author": "Donetick",
   "icon": "icon.png",
   "license": "Apache-2.0",
-  "capabilities": ["view", "host.read", "host.control", "vision.match"],
+  "capabilities": ["view", "host.read", "host.control", "vision.match", "dashboard.card", "screensaver"],
+  "dashboard": {
+    "cards": [
+      {
+        "key": "chores",
+        "name": "Donetick Tasks",
+        "description": "The next three open chores and their due times. Tap to open the task board.",
+        "icon": "mdi:format-list-checks",
+        "group": "information",
+        "template": "cards/chores.json",
+        "size": {"columns": 12, "rows": "auto"},
+        "settings": [
+          {"key": "show_titles", "type": "switch", "name": "Show task names", "default": true}
+        ]
+      }
+    ]
+  },
   "views": [
     {
       "key": "tasks",
@@ -35,9 +51,12 @@
     {"key": "token", "title": "Donetick API token", "type": "secret", "default": ""},
     {"key": "refreshSeconds", "title": "Refresh interval", "type": "number", "default": 60, "min": 30, "max": 3600, "step": 1, "unit": "s"},
     {"key": "showOnStart", "title": "Open task board when enabled", "type": "boolean", "default": true},
-    {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Selects the first person after 3 seconds of stable recognition. Switching to another person requires Yes on a 5-second prompt. Never starts the camera or opens the board."},
+    {"key": "screensaver", "title": "Offer Today’s tasks screensaver", "type": "boolean", "default": false, "description": "Choose Today’s tasks in Kiosk’s screensaver settings. Anyone at the display can see open and overdue counts for the whole circle. Names and task details stay hidden."},
+    {"key": "quickAdd", "title": "Allow Quick Add", "type": "boolean", "default": false, "description": "Let non-guest Kiosk profiles add one-time tasks as the Donetick token owner. Requires chores:write permission."},
+    {"key": "profileFocus", "title": "Filter by active Kiosk profile", "type": "boolean", "default": false, "description": "Uses the profile’s linked Home Assistant person. Guests and unmapped profiles start on Everyone. Manual filters last until the profile changes. Pauses recognition filtering."},
+    {"key": "faceFocus", "title": "Automatically filter by recognized person", "type": "boolean", "default": false, "description": "Optional. Selects the first person after 3 seconds of stable recognition. Switching to another person requires Yes on a 5-second prompt. Never starts the camera or opens the board.", "visibleWhen": {"key": "profileFocus", "equals": false}},
     {"key": "faceResetSeconds", "title": "Return to Everyone after person leaves", "type": "number", "default": 30, "min": 5, "max": 300, "step": 1, "unit": "s", "visibleWhen": {"key": "faceFocus", "equals": true}},
-    {"key": "faceMappings", "title": "Recognized person to Donetick user", "type": "list", "default": [], "maxItems": 32, "row": {"title": "person", "subtitle": "owner"}, "visibleWhen": {"key": "faceFocus", "equals": true}, "fields": [
+    {"key": "faceMappings", "title": "Home Assistant person to Donetick user", "type": "list", "default": [], "maxItems": 32, "row": {"title": "person", "subtitle": "owner"}, "fields": [
       {"key": "person", "title": "Home Assistant / Kiosk person", "type": "entity", "domain": "person", "required": true},
       {"key": "owner", "title": "Donetick user", "type": "string", "choices": "plugin", "emptyText": "Enter your server URL and token, then refresh to load circle members.", "required": true}
     ]}

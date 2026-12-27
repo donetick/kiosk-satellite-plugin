@@ -12,6 +12,8 @@ final class FaceSwitch {
     private String person = "";
     private long since, resetAt = -1;
     private boolean automatic, manualHold;
+    private String profileId, profilePerson = "";
+    private boolean guest;
     int selected = -1;
     String pending = "";
     long promptVersion;
@@ -19,9 +21,32 @@ final class FaceSwitch {
 
     FaceSwitch(FaceFocus focus) { this.focus = focus; }
 
+    /** Identity comes from the host. Display names and colors can change without switching profiles. */
+    boolean profile(Map<String, Object> user) {
+        if (!focus.profiles) return false;
+        if (user == null) user = Collections.emptyMap();
+        Object id = user.get("id"), entity = user.get("personEntity");
+        String nextId = id instanceof String || id instanceof Number ? id.toString() : "";
+        boolean nextGuest = !Boolean.FALSE.equals(user.get("isGuest"));
+        String nextPerson = !nextGuest && entity instanceof String ? ((String) entity).trim() : "";
+        if (nextId.equals(profileId) && nextPerson.equals(profilePerson) && nextGuest == guest) return false;
+        profileId = nextId;
+        profilePerson = nextPerson;
+        guest = nextGuest;
+        manualHold = false;
+        selected = profileMember();
+        return true;
+    }
+
+    private int profileMember() {
+        Integer owner = mappedMember(profilePerson);
+        return owner == null ? -1 : owner;
+    }
+
     /** Saved mappings can outlive a person's membership. Manual owner filters can still show their tasks. */
     void updateMembers(TaskData data) {
         this.data = data;
+        if (focus.profiles && !manualHold) selected = profileMember();
         if (automatic && data.member(selected) == null) {
             automatic = false;
             selected = -1;
@@ -102,6 +127,10 @@ final class FaceSwitch {
         if (!focus.enabled || now - since < STABLE_MILLIS) return -1;
         Integer owner = mappedMember(person);
         return owner == null ? -1 : owner;
+    }
+    /** In Everyone or Anyone, offer the active identity for explicit confirmation. */
+    int suggestedMember(long now) {
+        return focus.profiles ? profileMember() : recognizedMember(now);
     }
     int pendingOwner() { return focus.owners.getOrDefault(pending, -1); }
     /** Whether the current selection came from recognition rather than a tap, for the board's badge. */

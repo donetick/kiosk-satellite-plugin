@@ -6,9 +6,10 @@ import java.util.List;
 /** What the user saw when opening the dialog. Checked again after any fetch ahead of the write. */
 final class TaskAction {
     enum Result {
-        COMPLETED, SKIPPED, PENDING_APPROVAL;
+        COMPLETED, SKIPPED, PENDING_APPROVAL, ADDED;
 
         String heading(String actor) {
+            if (this == ADDED) return "Task added";
             if (this == PENDING_APPROVAL) return "Awaiting approval";
             return (this == SKIPPED ? "Skipped by " : "Completed by ") + actor;
         }
@@ -17,6 +18,7 @@ final class TaskAction {
     /** One per account session. Main-thread changes also invalidate a write waiting on the worker. */
     static final class Context {
         private volatile long revision;
+        long revision() { return revision; }
         void invalidate() { revision++; }
     }
 

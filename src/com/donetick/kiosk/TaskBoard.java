@@ -23,6 +23,7 @@ import android.widget.*;
 import com.donetick.kiosk.Format.Empty;
 import java.text.DateFormat;
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import me.jxl.kiosk.plugins.KsTheme;
@@ -40,13 +41,15 @@ final class TaskBoard extends LinearLayout {
     private int selected;
     private boolean automatic;
     private final IntConsumer selection;
-    private final IntSupplier recognizedMember;
+    private final IntSupplier suggestedMember;
     private TaskConfirmation confirmation;
+    private QuickAddDialog addition;
+    private String quickAddProfile = "";
     private TaskAction.Context actionContext;
     interface Submit { void run(TaskAction action, int actor); }
     private final Submit submit;
     private boolean actionBusy;
-    private int activeTask = -1;
+    private int activeTask = -1; // -1 idle, 0 creating, positive IDs completing or skipping
     private boolean activeSkip;
     private final Set<String> collapsed = new HashSet<>();
     private AgendaGroups.Mode mode;
@@ -55,6 +58,7 @@ final class TaskBoard extends LinearLayout {
     private LinearLayout overview;
     private TaskDetailsView details;
     private TaskData.Task detailTask;
+    private BoardLink pendingLink;
     private int sidebarWidth, extraEm;
     private boolean compact, stackActions, revealSelection;
     private LinearLayout chips;
@@ -98,17 +102,17 @@ final class TaskBoard extends LinearLayout {
         }
     };
     TaskBoard(Context context, KsTheme theme, KsViewContext viewContext, int selected, AgendaGroups.Mode mode,
-              IntConsumer selection, Runnable refresh, IntSupplier recognizedMember, Submit submit) {
+              IntConsumer selection, Runnable refresh, IntSupplier suggestedMember, Submit submit) {
         super(context);
         this.theme = theme; this.viewContext = viewContext; this.selected = selected; this.mode = mode;
         this.selection = selection; this.refresh = refresh; this.submit = submit;
-        this.recognizedMember = recognizedMember;
+        this.suggestedMember = suggestedMember;
         build(false); render();
     }
     void setMode(AgendaGroups.Mode mode) {
-        if (this.mode == mode) return;
-        invalidateActions();
+        if (this.mode == mode) { cancelLink(); return; }
         this.mode = mode;
+        invalidateActions();
         revealSelection = true;
         renderRows();
         taskList.setSelection(0);
@@ -160,7 +164,11 @@ final class TaskBoard extends LinearLayout {
         successHeading.setText(successTitle); successMessage.setText(successTask);
         successBar.setContentDescription(visible ? successTitle + ". " + successTask : null);
     }
-    void restyle(KsTheme theme) { dismissConfirmation(); this.theme = theme; build(familyColumns != null); render(); }
+    void restyle(KsTheme theme) { dismissDialogs(); this.theme = theme; build(familyColumns != null); render(); }
+    Map<String, Object> activeUser() {
+        try { return viewContext.activeUser(); }
+        catch (RuntimeException | LinkageError unavailable) { return Collections.emptyMap(); }
+    }
     void setViewContext(KsViewContext viewContext) {
         this.viewContext = viewContext;
         revealSelection = true;
@@ -301,7 +309,8 @@ final class TaskBoard extends LinearLayout {
     }
     void update(TaskAction.Context context, TaskData data, SyncStatus status, Map<String, Bitmap> photos,
                 int selected, boolean automatic) {
-        if (actionContext != context || this.selected != selected) invalidateActions();
+        if (actionContext != context) invalidateActions();
+        else if (this.selected != selected) filterChanged();
         actionContext = context;
         if (confirmation != null && confirmation.action.resolve(context, data, selected) == null)
             dismissConfirmation();
@@ -337,10 +346,76 @@ final class TaskBoard extends LinearLayout {
     void actionBusy(boolean busy, int taskId, boolean skip) {
         if (actionBusy == busy && activeTask == taskId && activeSkip == skip) return;
         actionBusy = busy; activeTask = taskId; activeSkip = skip; renderRows();
+        if (!quickAddProfile.isEmpty() && details == null && pendingLink == null) restoreHeader();
+    }
+    void openLink(List<String> args) {
+        pendingLink = BoardLink.parse(args);
+        if (pendingLink == null) {
+            Toast.makeText(getContext(), "Invalid Donetick link.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (pendingLink.waiting(status, activeTask >= 0)) {
+            String trail = pendingLink.task > 0 ? "Opening task…" : "Opening member…";
+            viewContext.setHeader(KsViewHeader.create().trail(trail).canGoBack(true));
+        } else resolveLink();
+    }
+    void resolveLink() {
+        BoardLink link = pendingLink;
+        if (link == null || link.waiting(status, activeTask >= 0)) return;
+        pendingLink = null;
+        String problem = link.problem(data);
+        if (problem != null) {
+            restoreHeader();
+            Toast.makeText(getContext(), problem, Toast.LENGTH_SHORT).show();
+        } else if (link.task > 0) {
+            // onShow may precede attachment. Only taps need an isShown() check.
+            showDetails(data.task(link.task));
+        } else {
+            if (link.tab != null) setMode(link.tab);
+            if (link.member > 0) selectMember(link.member);
+            restoreHeader();
+        }
+    }
+    void cancelLink() {
+        if (pendingLink == null) return;
+        pendingLink = null;
+        restoreHeader();
+    }
+    private void restoreHeader() {
+        KsViewHeader header = KsViewHeader.create().activeTab(mode.tabId());
+        if (!quickAddProfile.isEmpty() && !actionBusy)
+            header.addAction("refresh", "Refresh", "mdi:refresh", false)
+                .addAction("quickAdd", "Quick Add", "mdi:plus", true);
+        viewContext.setHeader(header);
+    }
+    void allowQuickAdd(boolean enabled) {
+        String profile = enabled ? FaceFocus.nonGuestId(activeUser()) : "";
+        if (profile.equals(quickAddProfile)) return;
+        quickAddProfile = profile;
+        if (addition != null) addition.dismiss();
+        if (details == null && pendingLink == null) restoreHeader();
+    }
+    void quickAdd(TaskAction.Context context, Consumer<QuickAdd> submit) {
+        if (context != actionContext || actionBusy || data == null || !isShown()
+                || details != null || pendingLink != null || confirmation != null || addition != null
+                || quickAddProfile.isEmpty() || !quickAddProfile.equals(FaceFocus.nonGuestId(activeUser()))) return;
+        clearSuccess();
+        QuickAddDialog dialog = new QuickAddDialog(this, theme, data.members, task -> {
+            if (context != actionContext || actionBusy || !isShown() || quickAddProfile.isEmpty()
+                    || !quickAddProfile.equals(FaceFocus.nonGuestId(activeUser()))) return;
+            if (task.canSubmit(data)) submit.accept(task);
+            else Toast.makeText(getContext(), "The assignee changed. Choose again.", Toast.LENGTH_LONG).show();
+        });
+        addition = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (addition == dialog) addition = null;
+        });
+        dialog.show();
     }
     private void showDetails(TaskData.Task task) {
-        if (details != null || confirmation != null || activeTask > 0 || !isShown()
+        if (details != null || confirmation != null || addition != null || activeTask >= 0
                 || data == null || data.task(task.id) != task) return;
+        cancelLink();
         detailTask = task;
         details = new TaskDetailsView(getContext());
         details.bind(theme, task, data.ownerName(task.owner), status.message, status.manual);
@@ -350,21 +425,23 @@ final class TaskBoard extends LinearLayout {
         viewContext.setHeader(KsViewHeader.create().trail("Task details").canGoBack(true).clearTabs());
     }
     boolean closeDetails() {
+        if (pendingLink != null) { cancelLink(); return true; }
         if (details == null) return false;
         removeView(details);
         details = null;
         detailTask = null;
         overview.setVisibility(VISIBLE);
-        viewContext.setHeader(KsViewHeader.create().activeTab(mode.name().toLowerCase(Locale.ROOT)));
+        restoreHeader();
         return true;
     }
     private void confirm(TaskData.Task task, boolean skip) {
-        if (details != null || actionBusy || confirmation != null || data == null || !isShown()) return;
+        if (details != null || actionBusy || confirmation != null || addition != null || data == null || !isShown()) return;
         List<TaskData.Person> choices = data.eligibleActors(task, selected);
         if (choices.isEmpty()) return;
+        cancelLink();
         clearSuccess();
         TaskAction action = new TaskAction(actionContext, data, task, selected, skip);
-        TaskData.Person suggestion = data.suggestedActor(task, selected, recognizedMember.getAsInt());
+        TaskData.Person suggestion = data.suggestedActor(task, selected, suggestedMember.getAsInt());
         TaskConfirmation dialog = new TaskConfirmation(this, theme, action,
             choices, suggestion, photos, actor -> {
                 if (!actionBusy && isShown() && action.canSubmit(actionContext, data, selected, actor))
@@ -376,11 +453,21 @@ final class TaskBoard extends LinearLayout {
         });
         dialog.show();
     }
+    void filterChanged() {
+        // A profile or stable recognition may resolve with the very snapshot a link needs.
+        // Opening that link already cleared any confirmation and invalidated queued actions.
+        if (pendingLink == null) invalidateActions();
+    }
     void invalidateActions() {
         if (actionContext != null) actionContext.invalidate();
         closeDetails();
-        dismissConfirmation();
+        dismissDialogs();
         clearSuccess();
+    }
+    private void dismissDialogs() {
+        dismissConfirmation();
+        if (addition != null) addition.dismiss();
+        addition = null;
     }
     private void clearSuccess() {
         result = null;
@@ -492,6 +579,7 @@ final class TaskBoard extends LinearLayout {
         noticeParams.bottomMargin = px(8);
         agendaHeader.addView(noticeCard, noticeParams);
         weekStrip = new WeekStrip(getContext(), theme, day -> {
+            cancelLink();
             if (selectedDay == day) return;
             invalidateActions();
             selectedDay = day;
@@ -538,7 +626,10 @@ final class TaskBoard extends LinearLayout {
         } else switchRow.addView(choices);
         Button decline = button("Not now", () -> { if (promptNo != null) promptNo.run(); });
         choices.addView(decline);
-        Button accept = button("Switch", true, () -> { if (promptYes != null) promptYes.run(); });
+        Button accept = button("Switch", true, () -> {
+            cancelLink();
+            if (promptYes != null) promptYes.run();
+        });
         LayoutParams acceptParams = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         acceptParams.leftMargin = px(8); choices.addView(accept, acceptParams);
         // The window the confirmation is valid for, drawn running out rather than expiring invisibly.
@@ -585,6 +676,12 @@ final class TaskBoard extends LinearLayout {
     }
     private ListView createList(TaskAdapter rows, View header) {
         ListView list = new ListView(getContext()) {
+            @Override protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                // ListView stops observing its adapter while detached. A profile switch or a
+                // refresh behind the screensaver may have changed the rows in the meantime.
+                rows.notifyDataSetChanged();
+            }
             @Override protected void layoutChildren() {
                 // A size change can reset ListView's saved selection during measurement.
                 rows.restorePosition(this);
@@ -598,6 +695,7 @@ final class TaskBoard extends LinearLayout {
         list.setOnItemClickListener((parent, view, position, id) -> {
             Object item = parent.getItemAtPosition(position);
             if (item instanceof AgendaGroups.Section) {
+                cancelLink();
                 String name = ((AgendaGroups.Section) item).name;
                 if (!collapsed.add(name)) collapsed.remove(name);
                 renderRows();
@@ -692,6 +790,14 @@ final class TaskBoard extends LinearLayout {
             (int) (Color.green(base) * (1 - amount) + Color.green(overlay) * amount),
             (int) (Color.blue(base) * (1 - amount) + Color.blue(overlay) * amount));
     }
+    private void selectMember(int id) {
+        invalidateActions();
+        selected = id;
+        selection.accept(id);
+        automatic = false;
+        render();
+        fadeList();
+    }
     /** A people-rail chip that owns its views, so selection restyles instead of rebuilding the rail. */
     private final class Chip extends LinearLayout {
         final int id;
@@ -725,13 +831,8 @@ final class TaskBoard extends LinearLayout {
             setPadding(px(8), px(6), px(8), px(6));
             setFocusable(true);
             setOnClickListener(v -> {
-                if (selected == id) { revealSelectedChip(); return; }
-                invalidateActions();
-                selected = id;
-                selection.accept(id);
-                automatic = false;
-                render();
-                fadeList();
+                if (selected == id) { cancelLink(); revealSelectedChip(); return; }
+                selectMember(id);
             });
             applyPhoto();
         }
@@ -1117,7 +1218,7 @@ final class TaskBoard extends LinearLayout {
             card.setBackground(new RippleDrawable(ColorStateList.valueOf(
                 Color.argb(28, Color.red(ink), Color.green(ink), Color.blue(ink))), surface, null));
             card.setFocusable(true);
-            card.setOnClickListener(v -> showDetails(task));
+            card.setOnClickListener(v -> { if (isShown()) showDetails(task); });
             LinearLayout title = line(VERTICAL);
             name = text("", column ? 18 : compact ? 19 : 21, 600, "onSurface");
             name.setMaxLines(3); name.setEllipsize(TextUtils.TruncateAt.END);

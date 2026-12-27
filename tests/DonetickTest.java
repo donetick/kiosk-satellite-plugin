@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.nio.file.Files;
+import org.json.JSONObject;
 
 public final class DonetickTest {
     private static int checks;
@@ -35,7 +36,8 @@ public final class DonetickTest {
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
         model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); familyBoard(); details();
-        dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); cache(); sync(); wording();
+        dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); profiles(); links(); dashboard(); screensaver();
+        quickAdd(); cache(); sync(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static void familyLayout() {
@@ -475,6 +477,311 @@ public final class DonetickTest {
         check(disabled.selected == -1 && disabled.pending.isEmpty(), "Feature disabled has no recognition behavior");
         check(disabled.recognizedMember(100000) == -1, "Disabled recognition cannot suggest a saved mapping");
     }
+    private static Map<String, Object> profile(String id, String person, boolean guest) {
+        Map<String, Object> user = new HashMap<>();
+        user.put("id", id); user.put("personEntity", person); user.put("isGuest", guest);
+        return user;
+    }
+    private static void profiles() throws Exception {
+        Map<String, Object> settings = new HashMap<>();
+        settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8")));
+        Map<String, Object> alex = profile("a", "person.alex", false);
+        TaskData data = TaskData.parse("[{\"userId\":7},{\"userId\":8}]", "[{\"id\":1}]");
+        FaceSwitch policy = switchPolicy();
+        check(!policy.profile(alex), "Profiles are opt-in");
+        policy.observe("person.sam", 0, true);
+        policy.advance(3000, true);
+        check(!policy.profile(alex) && policy.selected == 8 && policy.suggestedMember(3000) == 8,
+            "Recognition still works independently of the host profile");
+
+        settings.put("profileFocus", true);
+        policy = new FaceSwitch(new FaceFocus(settings));
+        check(policy.profile(alex) && policy.selected == -1 && policy.suggestedMember(0) == -1,
+            "A profile waits for active members");
+        policy.updateMembers(data);
+        check(policy.selected == 7 && policy.suggestedMember(0) == 7 && !policy.isAutomatic(),
+            "Profile filters immediately without a recognition badge");
+        policy.manual(8);
+        policy.updateMembers(data);
+        alex.put("name", "New name");
+        check(!policy.profile(alex) && policy.selected == 8,
+            "A manual filter survives refresh and the same profile on reopen");
+        check(policy.profile(profile("b", "person.alex", false)) && policy.selected == 7,
+            "A different profile clears the override even with the same linked person");
+        for (int filter : new int[]{-1, 0}) {
+            policy.manual(filter);
+            policy.updateMembers(data);
+            check(policy.selected == filter && data.suggestedActor(data.task(1), filter,
+                policy.suggestedMember(0)).id == 7, "Group filters keep the profile as a suggestion");
+        }
+        check(policy.profile(profile("b", "person.sam", false)) && policy.selected == 8,
+            "Relinking a profile applies the new member");
+        policy.updateMembers(TaskData.parse("[{\"userId\":8,\"isActive\":false}]",
+            "[{\"id\":1,\"assignedTo\":8}]"));
+        check(policy.selected == -1 && policy.suggestedMember(0) == -1,
+            "A former member's placeholder is never a profile match");
+        policy.updateMembers(data);
+        check(policy.selected == 8, "An active membership restores an unmodified profile filter");
+
+        settings.put("faceFocus", true);
+        FaceFocus focus = new FaceFocus(settings);
+        check(!focus.enabled, "Profile mode suspends the vision subscription");
+        policy = new FaceSwitch(focus);
+        policy.updateMembers(data);
+        policy.profile(alex);
+        policy.observe("person.sam", 0, true);
+        policy.advance(3000, true);
+        check(policy.selected == 7 && policy.suggestedMember(3000) == 7 && policy.pending.isEmpty(),
+            "Recognition cannot replace a profile or prompt for a switch");
+        for (Map<String, Object> unknown : Arrays.asList(profile("a", "person.alex", true),
+                profile("unknown", "person.other", false), Collections.<String, Object>emptyMap(), null)) {
+            policy.profile(alex);
+            policy.manual(8);
+            policy.profile(unknown);
+            policy.observe("person.sam", 5000, true);
+            policy.advance(10000, true);
+            check(policy.selected == -1 && policy.suggestedMember(10000) == -1
+                    && policy.nextDeadline(true) == Long.MAX_VALUE && policy.pending.isEmpty(),
+                "Guest, unmapped and missing profiles clear manual filters and identity suggestions");
+            check(data.suggestedActor(data.task(1), -1, policy.suggestedMember(10000)) == null,
+                "Shared chores still require choosing an actor");
+        }
+    }
+    private static final class CardHost implements me.jxl.kiosk.plugins.PluginHost {
+        final Map<String, CommandCallback> reads = new HashMap<>();
+        final Set<String> subscriptions = new HashSet<>();
+        final List<Runnable> queued = new ArrayList<>();
+        Map<String, Object> payload;
+        Runnable expiry;
+        int publishes;
+
+        public void log(String message) { }
+        public void showWindow(String title, String message, String button) { throw new AssertionError(); }
+        public void hideWindow() { throw new AssertionError(); }
+        public void subscribe(String event) { subscriptions.add(event); }
+        public void unsubscribe(String event) { subscriptions.remove(event); }
+        public void executeCommand(String command, Map<String, Object> args, CommandCallback result) {
+            check(subscriptions.contains("user.state") && subscriptions.contains("dashboard.cards")
+                && Arrays.asList("getActiveUser", "getCardState", "getPluginViews").contains(command),
+                "Subscribe before reading the dashboard. No writes");
+            reads.put(command, result);
+        }
+        public void publishCardData(String key, Map<String, Object> data) {
+            check("chores".equals(key), "Publish under the card template key");
+            payload = data;
+            publishes++;
+        }
+        public void removeCardData(String key) {
+            check("chores".equals(key), "Withdraw only the chores data");
+            payload = null;
+        }
+        void later(Runnable run, long delay) {
+            if (delay == 300) queued.add(run);
+            else expiry = run;
+        }
+        void flush() { queued.forEach(Runnable::run); queued.clear(); }
+        void reply(String command, Object data) { reads.remove(command).onResult(data != null, data, null); }
+        void access(boolean enabled, boolean available) {
+            Map<String, Object> view = new HashMap<>();
+            view.put("id", "donetick/tasks");
+            view.put("enabled", enabled);
+            view.put("available", available);
+            reply("getPluginViews", Collections.singletonList(view));
+        }
+    }
+
+    private static void dashboard() throws Exception {
+        Map<String, Object> settings = new HashMap<>();
+        settings.put("profileFocus", true);
+        settings.put("faceMappings", Arrays.asList(mapping("person.alex", "7"), mapping("person.sam", "8")));
+        Map<String, Object> alex = profile("a", "person.alex", false);
+        alex.put("role", Collections.singletonMap("id", "household"));
+        Map<String, Object> guest = profile("guest", "person.alex", true);
+        guest.put("role", alex.get("role"));
+        TaskData data = TaskData.parse("[{\"id\":7},{\"id\":8}]", "["
+            + "{\"id\":1,\"assignedTo\":7,\"name\":\"Undated\"},"
+            + "{\"id\":2,\"assignedTo\":8,\"name\":\"Private\"},"
+            + "{\"id\":3,\"assignedTo\":7,\"name\":\"First\",\"nextDueDate\":\"2026-05-01\"},"
+            + "{\"id\":4,\"name\":\"Shared\"},{\"id\":5,\"isCompleted\":true}]");
+        CardHost host = new CardHost();
+        DashboardCard card = new DashboardCard(host, new FaceFocus(settings), 60, host::later);
+        card.start();
+        card.update(data);
+        card.event("ks.dashboard.cards", Collections.singletonMap("shown", 0));
+        host.reply("getCardState", Collections.singletonMap("shown", 1));
+        check(host.reads.isEmpty(), "An older visibility snapshot cannot unhide a dashboard");
+        card.event("ks.dashboard.cards", Collections.singletonMap("shown", 1));
+        card.event("ks.user.state", guest);
+        host.reply("getActiveUser", alex);
+        check(host.reads.isEmpty(), "Guest event wins over stale profile read");
+        card.event("ks.user.state", alex);
+        card.event("ks.user.state", guest);
+        host.access(true, true);
+        host.flush();
+        check(host.payload == null, "A late permission result cannot restore guest titles");
+        for (boolean enabled : new boolean[]{true, false}) {
+            card.event("ks.user.state", alex);
+            host.access(enabled, !enabled);
+            host.flush();
+            check(host.payload == null, "Require both available and enabled");
+        }
+        for (int i = 0; i < 20; i++) {
+            card.event("ks.user.state", alex);
+            host.access(true, true);
+        }
+        host.flush();
+        List<?> rows = (List<?>) host.payload.get("items");
+        check(host.publishes == 1 && rows.size() == 2 && Integer.valueOf(2).equals(host.payload.get("count"))
+            && !host.payload.toString().contains("Private"), "Coalesce bursts and expose only the mapped member");
+        Map<?, ?> first = (Map<?, ?>) rows.get(0);
+        check("First".equals(first.get("title")) && first.get("due").equals(data.task(3).due)
+            && first.size() == 2 && ((Map<?, ?>) rows.get(1)).get("due") == null,
+            "Use due order, undated last and no account information");
+        card.event("ks.user.state", guest);
+        check(host.payload == null, "Immediately remove data on guest switch");
+        for (String person : Arrays.asList("person.unknown", "")) {
+            Map<String, Object> user = profile("b", person, false);
+            user.put("role", alex.get("role"));
+            card.event("ks.user.state", user);
+            check(host.reads.isEmpty(), "Unmapped profiles have no dashboard fallback");
+        }
+        card.event("ks.user.state", alex);
+        host.access(true, true);
+        card.close();
+        host.flush();
+        check(host.payload == null && host.subscriptions.isEmpty(), "Close cancels queued titles and subscriptions");
+
+        card = new DashboardCard(host, new FaceFocus(Collections.emptyMap()), 30, host::later);
+        card.start();
+        host.reply("getCardState", Collections.singletonMap("shown", 1));
+        check(host.reads.isEmpty(), "No data while waiting for the first live fetch");
+        card.update(new TaskData(data.people, data.tasks, System.currentTimeMillis() - 61000));
+        host.reply("getActiveUser", alex);
+        host.access(true, true);
+        host.flush();
+        check(host.payload == null, "An expired snapshot cannot be published");
+        card.update(data);
+        host.reply("getActiveUser", alex);
+        host.access(true, true);
+        host.flush();
+        check(((List<?>) host.payload.get("items")).size() == 3 && Integer.valueOf(4).equals(host.payload.get("count")),
+            "Cap the whole circle at three rows and count all open tasks");
+        host.expiry.run();
+        check(host.payload == null, "Withdraw titles when a refresh stalls");
+        card.event("ks.user.state", alex);
+        host.access(true, true);
+        host.flush();
+        card.update(null);
+        check(host.payload == null, "A failed fetch immediately withdraws previously published titles");
+        card.update(data);
+        host.reply("getActiveUser", alex);
+        card.close();
+        host.access(true, true);
+        host.flush();
+        check(host.payload == null, "A previous account's permission callback cannot publish after close");
+    }
+    private static void screensaver() {
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long now = TaskData.parseDue("2026-03-07T23:59:40-05:00");
+        TaskData data = new TaskData(Collections.singletonList(new TaskData.Person(7, "Private", "photo", true)),
+            Arrays.asList(new TaskData.Task(1, 7, "Private", now - 86400000),
+                new TaskData.Task(2, 0, "Shared", now),
+                new TaskData.Task(3, 8, "Next", now + 20000),
+                new TaskData.Task(4, 0, "Undated", null),
+                new TaskData.Task(5, 7, "After DST", TaskData.parseDue("2026-03-09T00:00:00-04:00"))), now);
+        TaskScreensaver.Summary counts = TaskScreensaver.summary("", data, false, 30, now, zone);
+        check(counts.description().equals("Today’s tasks. 2. 1 overdue") && counts.overdueShare == .5f
+            && counts.delay == 20000, "Show anonymous Today counts for the whole circle and tick at midnight");
+        TaskScreensaver.Summary midnight = TaskScreensaver.summary("", data, false, 30, now + 20000, zone);
+        check(midnight.number.equals("3") && midnight.caption.equals("2 overdue") && midnight.delay == 40000,
+            "Advance at local midnight across DST, then expire before the next minute");
+        TaskData empty = new TaskData(Collections.emptyList(), Collections.emptyList(), now);
+        TaskScreensaver.Summary none = TaskScreensaver.summary("", empty, false, 30, now, zone);
+        check(none.number.equals("0") && none.overdueShare == 0, "A live empty list shows a real zero");
+        for (TaskScreensaver.Summary hidden : Arrays.asList(
+                TaskScreensaver.summary(Format.LOADING, null, false, 30, now, zone),
+                TaskScreensaver.summary(Format.REFRESHING, data, false, 30, now, zone),
+                TaskScreensaver.summary(SyncStatus.OFFLINE, data, false, 30, now, zone),
+                TaskScreensaver.summary("Private error", data, false, 30, now, zone),
+                TaskScreensaver.summary("", data, true, 30, now, zone),
+                TaskScreensaver.summary("", data, false, 30, now - 1, zone),
+                TaskScreensaver.summary("", data, false, 30, now + 60000, zone))) {
+            check(hidden.number.equals("—") && hidden.delay == 0 && !hidden.description().contains("Private"),
+                "Hide counts and private details on cache, error, unconfirmed write, skew and expiry");
+        }
+
+        class SaverHost implements me.jxl.kiosk.plugins.PluginHost {
+            int adds, removes;
+            public void log(String message) { }
+            public void showWindow(String title, String message, String button) { throw new AssertionError(); }
+            public void hideWindow() { throw new AssertionError(); }
+            public void executeCommand(String command, Map<String, Object> args, CommandCallback result) {
+                throw new AssertionError("A renderer cannot activate itself");
+            }
+            public void publishScreensaverView(String key, String title, me.jxl.kiosk.plugins.OverlayFactory factory) {
+                check("today".equals(key) && "Today’s tasks".equals(title) && factory != null,
+                    "Register the basic native renderer without touch");
+                adds++;
+            }
+            public void removeScreensaver(String key) {
+                check("today".equals(key), "Only remove the published renderer");
+                removes++;
+            }
+        }
+        SaverHost host = new SaverHost();
+        TaskScreensaver saver = new TaskScreensaver();
+        saver.configure(host, null);
+        check(host.adds == 0 && host.removes == 0, "Disabled by default");
+        saver.configure(new CardHost(), t -> counts); // SDK default throws UnsupportedOperationException.
+        saver.configure(host, t -> counts);
+        saver.configure(host, t -> none);
+        saver.configure(host, null);
+        saver.configure(host, null);
+        check(host.adds == 1 && host.removes == 1, "Recover on supported hosts without registration churn");
+    }
+
+    private static void links() throws Exception {
+        SyncStatus initial = new SyncStatus(Format.LOADING, "", false, false, true);
+        for (String tab : Arrays.asList("today", "agenda", "family", "week")) {
+            BoardLink link = BoardLink.parse(Collections.singletonList(tab));
+            check(link.tab.tabId().equals(tab) && link.member == 0 && link.task == 0
+                && !link.waiting(initial, false) && link.problem(null) == null,
+                "Open " + tab + " immediately, preserving the person filter");
+            link = BoardLink.parse(Arrays.asList("member", "7", tab));
+            check(link.tab.tabId().equals(tab) && link.member == 7 && link.task == 0,
+                "Optional member tab " + tab);
+        }
+        TaskData data = TaskData.parse("[{\"userId\":7}]", "[{\"id\":42,\"assignedTo\":8}]");
+        BoardLink member = BoardLink.parse(Arrays.asList("member", "7"));
+        BoardLink task = BoardLink.parse(Arrays.asList("task", "42"));
+        check(member.member == 7 && member.tab == null && member.problem(data) == null,
+            "A member link with no tab keeps the current tab, even if the member has no tasks");
+        check(task.task == 42 && task.member == 0 && task.tab == null && task.problem(data) == null,
+            "Task details are independent of the filter, due date and available actors");
+        check(BoardLink.parse(Arrays.asList("member", "8")).problem(data) != null
+                && BoardLink.parse(Arrays.asList("member", "9", "today")).problem(data) != null,
+            "Reject placeholder and missing members before changing tabs");
+        check(BoardLink.parse(Arrays.asList("task", "43")).problem(data) != null,
+            "A missing task leaves the board available");
+        SyncStatus cached = new SyncStatus(Format.REFRESHING, "", false, false, true);
+        SyncStatus manual = new SyncStatus("", "", false, true, true);
+        SyncStatus ready = new SyncStatus("", "", false, false, true);
+        SyncStatus offline = new SyncStatus(SyncStatus.OFFLINE, "", false, false, true);
+        for (BoardLink link : Arrays.asList(member, task)) {
+            check(link.waiting(initial, false) && link.waiting(cached, false)
+                    && link.waiting(manual, false) && link.waiting(ready, true),
+                "Wait for in-flight updates before looking up an ID");
+            check(!link.waiting(ready, false) && !link.waiting(offline, false)
+                    && link.problem(null) != null && link.problem(data) == null,
+                "Finish on success or failure, using saved data when offline");
+        }
+        for (String path : Arrays.asList("", "unknown", "quickAdd", "add/7", "agenda/1", "member", "task", "task/0",
+                "member/-1", "member/0", "task/+1", "task/ 42", "task/2147483648", "task/42/complete",
+                "member/7/other", "member/7/week/skip", "skip/42", "complete/42", "member/7/complete"))
+            check(BoardLink.parse(Arrays.asList(path.split("/", -1))) == null, "Reject path " + path);
+        check(BoardLink.parse(Collections.emptyList()) == null && BoardLink.parse(null) == null
+            && BoardLink.parse(Arrays.asList("task", null)) == null, "Ignore absent arguments");
+    }
     private static void sync() {
         long now = 1700000000000L, minute = 60000L, hour = 60 * minute;
         SyncStatus cached = new SyncStatus(Format.REFRESHING, "", false, false, true);
@@ -886,6 +1193,91 @@ public final class DonetickTest {
             } catch (Exception expected) { checks++; }
         }
     }
+    private static void quickAdd() throws Exception {
+        Map<String, Object> user = profile("a", "", false);
+        check(FaceFocus.nonGuestId(null).isEmpty() && FaceFocus.nonGuestId(user).isEmpty(), "Unknown profiles cannot add");
+        user.put("role", Collections.singletonMap("id", "household"));
+        check(FaceFocus.nonGuestId(user).equals("a"), "Quick Add works without a face or profile mapping");
+        user.put("isGuest", true);
+        check(FaceFocus.nonGuestId(user).isEmpty(), "Guests cannot add");
+        user.remove("isGuest");
+        check(FaceFocus.nonGuestId(user).isEmpty(), "Missing guest state hides Quick Add");
+        user.put("isGuest", false);
+        for (String id : new String[]{"  ", "Guest", null}) {
+            user.put("id", id);
+            check(FaceFocus.nonGuestId(user).isEmpty(), "Require a known non-guest profile ID");
+        }
+
+        TaskData data = TaskData.parse("[{\"id\":7,\"displayName\":\"Alex\"}]", "[]");
+        TimeZone zone = TimeZone.getTimeZone("America/New_York");
+        long due = QuickAdd.localTime(zone, 2026, Calendar.MARCH, 8, 3, 15);
+        try {
+            QuickAdd.localTime(zone, 2026, Calendar.MARCH, 8, 2, 15);
+            throw new AssertionError("Missing local time accepted");
+        } catch (IllegalArgumentException expected) { checks++; }
+        try {
+            new QuickAdd(" \t \u00a0 ", null, null);
+            throw new AssertionError("Empty task accepted");
+        } catch (IllegalArgumentException expected) { checks++; }
+        QuickAdd assigned = new QuickAdd("  Water 🍋  ", data.member(7), due);
+        check(assigned.canSubmit(data)
+            && !assigned.canSubmit(TaskData.parse("[{\"id\":7,\"displayName\":\"Sam\"}]", "[]"))
+            && !assigned.canSubmit(TaskData.parse("[]", "[{\"id\":1,\"assignedTo\":7}]")),
+            "Recheck the selected assignee after a refresh, excluding inferred owners");
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger writes = new AtomicInteger(), status = new AtomicInteger(200);
+        AtomicReference<String> response = new AtomicReference<>("{\"res\":11,\"warnings\":[\"note\"]}");
+        AtomicReference<String> sent = new AtomicReference<>();
+        server.createContext("/proxy/api/v1/chores/", e -> {
+            writes.incrementAndGet();
+            boolean valid = "POST".equals(e.getRequestMethod())
+                && "/proxy/api/v1/chores/".equals(e.getRequestURI().toString())
+                && "test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))
+                && "application/json".equals(e.getRequestHeaders().getFirst("Content-Type"))
+                && e.getRequestHeaders().getFirst("X-Impersonate-User-ID") == null;
+            try (Scanner input = new Scanner(e.getRequestBody(), "UTF-8").useDelimiter("\\A")) {
+                sent.set(input.next());
+            }
+            reply(e, valid ? status.get() : 400, response.get());
+        });
+        server.start();
+        try {
+            DonetickClient client = new DonetickClient("http://127.0.0.1:" + server.getAddress().getPort() + "/proxy", "test-secret");
+            check(client.create(assigned) == TaskAction.Result.ADDED, "Create uses the token owner and accepts a numeric ID");
+            JSONObject task = new JSONObject(sent.get());
+            check(task.getString("name").equals("Water 🍋") && task.getString("frequencyType").equals("once")
+                && task.getString("nextDueDate").equals("2026-03-08T07:15:00Z")
+                && task.getString("assignStrategy").equals("keep_last_assigned")
+                && task.getInt("assignedTo") == 7 && task.getJSONArray("assignees").length() == 1
+                && task.getJSONArray("assignees").getJSONObject(0).getInt("userId") == 7,
+                "Send the one-time task with its local due time and chosen member");
+            QuickAdd shared = new QuickAdd("Plant seeds", null, null);
+            client.create(shared);
+            task = new JSONObject(sent.get());
+            check(task.getString("assignStrategy").equals("no_assignee") && !task.has("assignedTo")
+                && !task.has("assignees") && !task.has("nextDueDate"), "Anyone can be undated");
+            for (int code : new int[]{403, 408, 500, 202}) {
+                status.set(code);
+                try {
+                    client.create(shared);
+                    throw new AssertionError("Unexpected Quick Add success");
+                } catch (IOException error) {
+                    check((error instanceof DonetickClient.Rejected) == (code == 403),
+                        "Read back after an ambiguous write");
+                    if (code == 403) check(error.getMessage().contains("chores:write"), "Explain missing create permission");
+                }
+            }
+            status.set(200);
+            for (String invalid : new String[]{"{}", "{\"res\":0}", "{\"res\":\"11\"}",
+                    "{\"res\":1.5}", "{\"res\":11}oops", "{\"res\":11,\"error\":true}"}) {
+                response.set(invalid);
+                fails(() -> client.create(shared), "confirm");
+            }
+            check(writes.get() == 12, "Never replay an uncertain create");
+        } finally { server.stop(0); }
+    }
+
     private static void network() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         HttpServer external = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

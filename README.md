@@ -17,12 +17,12 @@ A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 - **Today** and **Family** show completions since local midnight and any points recorded for them. Select a person to see what they completed, even if someone else owned the chore. **Anyone** has no personal total.
 - The board opens with the last saved list and refreshes quietly every 60 seconds by default. **Saved** shows the age of the cached list. **Updated** shows when the last successful refresh finished.
 - Kiosk Satellite provides the header, tabs, Refresh action and navigation. The board follows the kiosk's light or dark theme.
-- Kiosk's optional face recognition can select a person's tasks and ask before switching to another person.
+- Follow the active Kiosk profile or use optional face recognition to select a person's tasks.
 
 ## Requirements
 
 - Kiosk Satellite 2026.12.29+ (first release with plugin views), Android 7 / API 24+.
-- A reachable Donetick server and an API token for the circle you want to display. On servers with [scoped tokens](https://github.com/donetick/donetick/blob/develop/internal/auth/scopes.go), grant `chores:read` and `circle:read` for the board. Complete and Skip also need `chores:execute` and permission to act for the chosen member.
+- A reachable Donetick server and an API token for the circle you want to display. On servers with [scoped tokens](https://github.com/donetick/donetick/blob/develop/internal/auth/scopes.go), grant `chores:read` and `circle:read` for the board. Complete and Skip also need `chores:execute` and permission to act for the chosen member. Grant `chores:write` only if you want Quick Add.
 - Donetick's circle-members endpoint currently requires Plus access. A 403 usually means missing Plus, missing scopes, or the wrong circle.
 
 Only chores visible to the token's owner are returned — a token doesn't bypass Donetick's privacy rules.
@@ -54,11 +54,44 @@ ks://plugin/donetick/refresh
 
 Access is controlled per role under **Settings → Users & Roles → Plugin views**. Opening the board wakes the display and dismisses the screensaver (requires `host.control`).
 
+### Open a specific list or chore
+
+Use a [Kiosk view link](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/views.md#links-commands-and-permissions) in a gesture or Home Assistant dashboard action. Replace the example numbers with Donetick IDs.
+
+| Link | Destination |
+| --- | --- |
+| `ks://view/donetick/tasks/family` | Family with the current filter. The other tabs are `today`, `agenda` and `week`. |
+| `ks://view/donetick/tasks/member/7` | Member 7 in the current tab |
+| `ks://view/donetick/tasks/member/7/week` | Member 7 in Week |
+| `ks://view/donetick/tasks/task/42` | Read-only details for open task 42. Use Back to return to the board. |
+
+Links only navigate. A missing member or task leaves the current filter in place.
+
+## Dashboard card
+
+In Kiosk's native dashboard editor, choose **Add card → Information → Donetick Tasks**. Tap the card to open the board. The [native card](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/dashboard-cards.md) uses the `dashboard.card` capability to show the open count and up to three chores in due order. Turn off **Show task names** to replace names with numbered labels on that card.
+
+The preview requires a non-guest profile and an enabled board that Kiosk reports as available. Other users see a shortcut without chore data. By default the preview covers all tasks visible to the token owner. With profile filtering enabled, the card shows only the mapped member's chores and hides the preview for unmapped profiles. A manual filter or face match on the board leaves the card unchanged.
+
+**Show task names** affects display only. The plugin still sends the preview titles to the local Kiosk host. The preview clears after a failed refresh or 30 seconds beyond the configured refresh interval.
+
+## Screensaver (optional)
+
+Enable **Offer Today’s tasks screensaver** in the plugin, then select **Today’s tasks (Donetick Tasks)** under **Screensaver → Screensaver mode** or in a schedule. The [native screensaver](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/screensavers.md) uses the `screensaver` capability. Kiosk controls when it starts and wakes.
+
+Anyone at the display, including guests, can see the counts for all chores visible to the token owner. The large number includes overdue chores and everything else due before local midnight. The amber arc shows the overdue share. The screensaver ignores the board's person filter, hides names and titles, and replaces stale counts with a sync status.
+
+## Quick Add (optional)
+
+Enable **Allow Quick Add** in plugin settings to let non-guest profiles with board access create one-time chores for the circle. After a successful refresh, tap **Quick Add** in the header or **+** on a narrow portrait display. Enter a name, optionally choose a member and a local due date and time, then tap **Add**. Switching profiles discards the draft.
+
+The form starts on **Anyone** even when you have a person selected. Find undated chores in **Agenda → No due date**. If the board can't confirm creation, check **Everyone → Agenda** before adding the task again. Refreshing never resubmits a chore.
+
 ## Complete or skip a chore
 
 For a shared chore like “Water lemon tree”, tap **Complete** in **Everyone** or **Anyone**. Choose an active circle member and tap **Complete as Maya** to confirm for Maya. **Skip** uses the same flow. Choosing a person here keeps the board on the current filter and sends no reassignment request.
 
-In **Everyone** and **Anyone**, the board suggests a recognized member when recognition is enabled and stable, then falls back to the current assignee. If neither is available, choose someone before confirming. In a person's own view, confirmation always uses that person.
+In **Everyone** and **Anyone**, the board suggests the mapped profile or a stably recognized member, depending on the filtering mode. It falls back to the current assignee. If no suggestion is available, choose someone before confirming. In a person's own view, confirmation always uses that person.
 
 Only active members returned by Donetick can act. An unknown owner can still appear as “User 42” in the filters. Older cached lists must refresh once before the board can tell which people are active members.
 
@@ -71,6 +104,15 @@ If the person, account, member list or task changes while you choose, the board 
 If the board can't reach Donetick, it shows **Offline** and keeps the last saved list visible when available. **Sync failed** means the board couldn't load an update. Check the message for details, then tap **Retry**. On a small screen, scroll to the top for the full message.
 
 If a write times out or the response is unclear, the board checks Donetick again. **Retry** and **Refresh** only read data. Check the task's current state before completing or skipping it again.
+
+## Active profile filtering (optional)
+
+1. Link each [Kiosk profile](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/ks-api.md#active-user) to a Home Assistant `person` entity.
+2. In Donetick plugin settings, map each **Home Assistant person to Donetick user** and enable **Filter by active Kiosk profile**.
+
+The board follows the mapped member until you select another filter. Your choice lasts through refreshes until the profile changes. Guest and unmapped profiles start on **Everyone**. Switching profiles closes open task details and confirmations. Profile filtering pauses the plugin's own recognition filtering.
+
+Filters are for convenience. A person with board access can select Everyone. Use [Kiosk role permissions](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/views.md#links-commands-and-permissions) to control who can open the board.
 
 ## Face recognition filtering (optional)
 
@@ -88,6 +130,8 @@ This feature only reads identity events already produced by Kiosk. The plugin ne
 ## API and security
 
 The board reads `GET /eapi/v1/circle/members` and [`GET /eapi/v1/chore?includeSubtasks=true`](https://github.com/donetick/donetick/blob/develop/internal/chore/api.go). Complete and Skip use `POST /api/v1/chores/{id}/do` and `/skip` with `X-Impersonate-User-ID`, which requires the token owner to have impersonation rights in the circle.
+
+Quick Add uses [`POST /api/v1/chores/`](https://github.com/donetick/donetick/blob/develop/internal/chore/handler.go) as the token owner, without impersonation. The chore is shared with the circle. Selecting a member sets the assignee and leaves the author unchanged.
 
 Daily totals use [`GET /api/v1/chores/history?limit=2&members=true`](https://github.com/donetick/donetick/blob/develop/internal/chore/handler.go). The server [filters recent updates](https://github.com/donetick/donetick/blob/develop/internal/chore/repo/repository.go). The board checks the actual completion time in the display’s time zone and counts each [completed history entry](https://github.com/donetick/donetick/blob/develop/internal/chore/model/model.go) once. Repeated completions count separately. Skips and pending approvals earn no credit here. If history is unavailable, the board hides the totals and keeps the task list usable.
 
