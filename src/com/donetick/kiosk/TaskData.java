@@ -13,39 +13,93 @@ final class TaskData {
     static final class Person {
         final int id;
         final String name, image;
-        Person(int id, String name, String image) { this.id = id; this.name = name; this.image = image; }
+        final boolean activeMember;
+        Person(int id, String name, String image, boolean activeMember) {
+            this.id = id; this.name = name; this.image = image; this.activeMember = activeMember;
+        }
     }
     static final class Task {
         final int id, owner;
         final String name;
         final Long due;
+        final TaskDetails details;
         Task(int id, int owner, String name, Long due) {
+            this(id, owner, name, due, TaskDetails.EMPTY);
+        }
+        Task(int id, int owner, String name, Long due, TaskDetails details) {
             this.id = id; this.owner = owner; this.name = name; this.due = due;
+            this.details = details;
         }
     }
     final List<Person> people;
+    final List<Person> members;
     final List<Task> tasks;
     final long fetchedAt;
     private final Map<Integer, Integer> counts = new HashMap<>();
-    private final Map<Integer, String> names = new HashMap<>();
+    private final Map<Integer, Person> owners = new HashMap<>();
+    private final Map<Integer, Task> tasksById = new HashMap<>();
     TaskData(List<Person> people, List<Task> tasks) { this(people, tasks, System.currentTimeMillis()); }
     TaskData(List<Person> people, List<Task> tasks, long fetchedAt) {
         this.people = Collections.unmodifiableList(new ArrayList<>(people));
         this.tasks = Collections.unmodifiableList(new ArrayList<>(tasks));
         this.fetchedAt = fetchedAt;
-        for (Person p : people) names.put(p.id, p.name);
-        for (Task t : tasks) counts.put(t.owner, count(t.owner) + 1);
+        List<Person> active = new ArrayList<>();
+        for (Person p : people) {
+            owners.put(p.id, p);
+            if (p.activeMember && p.id > 0) active.add(p);
+        }
+        members = Collections.unmodifiableList(active);
+        for (Task t : tasks) {
+            counts.put(t.owner, count(t.owner) + 1);
+            tasksById.put(t.id, t);
+        }
+    }
+    Task task(int id) { return tasksById.get(id); }
+    /** A recurring chore can keep its ID while moving to the next occurrence. */
+    Task resolve(Task shown, List<Person> previousMembers) {
+        Task current = task(shown.id);
+        if (current == null || current.owner != shown.owner || !current.name.equals(shown.name)
+                || !Objects.equals(current.due, shown.due) || previousMembers.size() != members.size()) return null;
+        for (Person previous : previousMembers) {
+            Person person = member(previous.id);
+            if (person == null || !person.name.equals(previous.name)) return null;
+        }
+        return current;
     }
     int count(int owner) { return owner == -1 ? tasks.size() : counts.getOrDefault(owner, 0); }
+    Person member(int id) {
+        Person person = owners.get(id);
+        return id > 0 && person != null && person.activeMember ? person : null;
+    }
+    /** Only a task from this snapshot can be acted on. Personal filters pin the actor to the owner. */
+    List<Person> eligibleActors(Task task, int filter) {
+        if (task == null || task.id <= 0 || tasksById.get(task.id) != task) return Collections.emptyList();
+        if (filter == -1) return members;
+        if (task.owner != filter) return Collections.emptyList();
+        if (filter == 0) return members;
+        Person owner = member(filter);
+        return owner == null ? Collections.emptyList() : Collections.singletonList(owner);
+    }
+    boolean canAct(Task task, int filter, int actor) {
+        Person person = member(actor);
+        return person != null && eligibleActors(task, filter).contains(person);
+    }
+    Person suggestedActor(Task task, int filter, int recognized) {
+        List<Person> choices = eligibleActors(task, filter);
+        if (choices.isEmpty()) return null;
+        if (filter > 0) return member(filter);
+        Person person = member(recognized);
+        return person != null ? person : member(task.owner);
+    }
     String[] ownerIds() {
-        String[] ids = new String[Math.min(people.size(), 200)];
-        for (int i = 0; i < ids.length; i++) ids[i] = Integer.toString(people.get(i).id);
+        String[] ids = new String[Math.min(members.size(), 200)];
+        for (int i = 0; i < ids.length; i++) ids[i] = Integer.toString(members.get(i).id);
         return ids;
     }
     String[] ownerLabels() {
-        String[] labels = new String[Math.min(people.size(), 200)];
+        String[] labels = new String[Math.min(members.size(), 200)];
         for (int i = 0; i < labels.length; i++) {
-            Person p = people.get(i);
+            Person p = members.get(i);
             String suffix = " (id: " + p.id + ")";
             labels[i] = p.name.substring(0, Math.min(p.name.length(), 80 - suffix.length())) + suffix;
         }
@@ -70,7 +124,7 @@ final class TaskData {
             if (id <= 0 || !u.optBoolean("isActive", true) || !ids.add(id)) continue;
             String name = u.optString("displayName", "").trim();
             if (name.isEmpty()) name = u.optString("username", "User " + id);
-            people.add(new Person(id, name, u.optString("image", "")));
+            people.add(new Person(id, name, u.optString("image", ""), true));
         }
         people.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
         List<Task> tasks = new ArrayList<>();
@@ -81,8 +135,8 @@ final class TaskData {
                     || c.optBoolean("isArchived", false) || c.optInt("status", 0) == 3) continue;
             int owner = c.optInt("assignedTo", 0);
             tasks.add(new Task(c.getInt("id"), owner, c.optString("name", "Untitled task"),
-                    parseDue(c.optString("nextDueDate", ""))));
-            if (owner > 0 && ids.add(owner)) people.add(new Person(owner, "User " + owner, ""));
+                    parseDue(c.optString("nextDueDate", "")), new TaskDetails(c)));
+            if (owner > 0 && ids.add(owner)) people.add(new Person(owner, "User " + owner, "", false));
         }
         tasks.sort((a, b) -> {
             int order = Long.compare(a.due == null ? Long.MAX_VALUE : a.due,
@@ -116,6 +170,8 @@ final class TaskData {
         return result;
     }
     String ownerName(int owner) {
-        return names.getOrDefault(owner, "Unassigned");
+        if (owner == 0) return "Anyone";
+        Person person = owners.get(owner);
+        return person == null ? "User " + owner : person.name;
     }
 }

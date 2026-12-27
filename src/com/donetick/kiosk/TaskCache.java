@@ -40,7 +40,9 @@ final class TaskCache {
                 JSONArray users = root.getJSONArray("people"), chores = root.getJSONArray("tasks");
                 for (int i = 0; i < users.length(); i++) {
                     JSONObject p = users.getJSONObject(i);
-                    people.add(new TaskData.Person(p.getInt("id"), p.getString("name"), p.getString("image")));
+                    // Older snapshots mixed members and placeholder owners. Keep them display-only until refresh.
+                    people.add(new TaskData.Person(p.getInt("id"), p.getString("name"), p.getString("image"),
+                        p.optBoolean("activeMember", false)));
                 }
                 for (int i = 0; i < chores.length(); i++) {
                     JSONObject t = chores.getJSONObject(i);
@@ -60,7 +62,7 @@ final class TaskCache {
             try {
                 JSONArray people = new JSONArray(), tasks = new JSONArray();
                 for (TaskData.Person p : data.people) people.put(new JSONObject()
-                    .put("id", p.id).put("name", p.name).put("image", p.image));
+                    .put("id", p.id).put("name", p.name).put("image", p.image).put("activeMember", p.activeMember));
                 for (TaskData.Task t : data.tasks) tasks.put(new JSONObject().put("id", t.id)
                     .put("owner", t.owner).put("name", t.name).put("due", t.due == null ? JSONObject.NULL : t.due));
                 byte[] bytes = new JSONObject().put("identity", identity).put("fetchedAt", data.fetchedAt)

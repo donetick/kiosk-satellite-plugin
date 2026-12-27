@@ -8,16 +8,20 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.content.Context;
+import java.io.InputStream;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import me.jxl.kiosk.plugins.*;
 
 public final class DonetickPlugin implements KioskPlugin {
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final TaskScreensaver screensaver = new TaskScreensaver();
     private volatile PluginHost host;
     private volatile Session session;
     private TaskBoard board; // main thread only
+    private volatile Bitmap mascot;
     private volatile boolean visible;
     private final AtomicBoolean opening = new AtomicBoolean();
     private volatile int selected = -1;
@@ -25,23 +29,47 @@ public final class DonetickPlugin implements KioskPlugin {
     private static final class Session {
         final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         final ExecutorService imageWorker = Executors.newSingleThreadExecutor();
+        // Optional history never holds up a refresh or write. Queue only the newest follow-up.
+        final ExecutorService historyWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
         final AtomicBoolean imagesQueued = new AtomicBoolean();
-        final AtomicBoolean queued = new AtomicBoolean();
+        final AtomicBoolean manualRefresh = new AtomicBoolean();
         final AtomicBoolean acting = new AtomicBoolean();
+        final TaskAction.Context actionContext = new TaskAction.Context();
+        boolean quickAdd;
+        volatile String actionError = "";
         volatile boolean actionNeedsRefresh;
         int activeTask = -1; // main thread only
         boolean activeSkip;
-        void cancel() { worker.shutdownNow(); imageWorker.shutdownNow(); }
+        DashboardCard card;
+        void cancel() {
+            if (card != null) card.close();
+            worker.shutdownNow(); imageWorker.shutdownNow(); historyWorker.shutdownNow();
+        }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
         volatile String status = Format.LOADING;
         DonetickClient client;
         TaskCache cache;
         TaskData listedChoices; // main thread only
+        TaskData progressFor; // main thread only
+        DailyProgress progress;
         FaceFocus focus;
         FaceSwitch faceSwitch; // main thread only
         boolean faceEventSeen;
         Runnable faceTimer;
+
+        void showProgress(TaskBoard board) {
+            if (progressFor != data || !status.isEmpty()) {
+                progressFor = null;
+                progress = null;
+            }
+            board.updateProgress(acting.get() || actionNeedsRefresh ? null : progress);
+        }
+
+        SyncStatus boardStatus() {
+            return new SyncStatus(status, actionError, actionNeedsRefresh, manualRefresh.get(), client != null);
+        }
     }
     static final String VIEW_KEY = "tasks";
     static final String VIEW_ID = "donetick/" + VIEW_KEY;
@@ -57,50 +85,115 @@ public final class DonetickPlugin implements KioskPlugin {
         if (Boolean.TRUE.equals(settings.get("showOnStart"))) show();
     }
 
+    private void loadMascot(PluginHost source) {
+        try (InputStream stream = source.openAsset("icon.png")) {
+            Bitmap image = BitmapFactory.decodeStream(stream);
+            if (image == null) return;
+            main.post(() -> {
+                if (host != source) return;
+                mascot = image;
+                if (board != null) board.setMascot(image);
+            });
+        } catch (Exception | LinkageError ignored) { /* Text alone works on hosts without assets. */ }
+    }
+
     /** Builds the board inside the shared KS view shell. Every callback runs on the main thread. */
     private final class BoardFactory implements PluginViewFactory {
         @Override public View create(Context context, KsTheme theme, KsViewContext viewContext) {
-            TaskBoard view = new TaskBoard(context, theme, selected,
-                owner -> manualSelection(owner), () -> executeSafe("refresh"), viewContext::close,
-                (task, owner, skip) -> act(task, owner, skip));
+            if (board != null) board.invalidateActions();
+            TaskBoard view = new TaskBoard(context, theme, viewContext, selected,
+                AgendaGroups.Mode.fromTab(viewContext.activeTab()),
+                owner -> manualSelection(owner), () -> executeSafe("refresh"),
+                DonetickPlugin.this::suggestedMember, DonetickPlugin.this::act);
             board = view;
+            view.setMascot(mascot);
             Session s = session;
             if (s != null) {
-                view.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
-                view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
-                    s.acting.get() ? s.activeTask : -1, s.activeSkip);
+                if (s.focus.profiles) s.faceSwitch.profile(view.activeUser());
+                updateBoard(s);
                 // Wait until attachment before offering a confirmation.
                 view.post(() -> { if (board == view) syncFace(s); });
             }
             return view;
         }
         @Override public void onThemeChanged(View view, KsTheme theme) { ((TaskBoard) view).restyle(theme); }
+        @Override public void onUserChanged(View view, Map<String, Object> user) {
+            if (board != view) return;
+            board.invalidateActions();
+            Session s = session;
+            if (s != null && (s.faceSwitch.profile(user) || s.quickAdd)) updateBoard(s);
+        }
+        @Override public void onLayoutChanged(View view, KsViewContext viewContext) {
+            ((TaskBoard) view).setViewContext(viewContext);
+        }
+        @Override public void onTabSelected(View view, String tabId) {
+            ((TaskBoard) view).setMode(AgendaGroups.Mode.fromTab(tabId));
+        }
+        @Override public void onAction(View view, String actionId) {
+            if (board != view) return;
+            if ("refresh".equals(actionId)) executeSafe("refresh");
+            Session s = session;
+            if ("quickAdd".equals(actionId) && s != null && s.quickAdd && faceInteractive())
+                board.quickAdd(s.actionContext, task -> add(s, task));
+        }
+        @Override public boolean onBack(View view) {
+            return board == view && board.closeDetails();
+        }
         @Override public void onShow(View view, List<String> args) {
+            if (board != view) return;
             visible = true;
             opening.set(false);
             Session s = session;
-            if (s != null) syncFace(s);
+            if (s != null) {
+                boolean linked = args != null && !args.isEmpty();
+                board.cancelLink();
+                boolean changed = s.focus.profiles && s.faceSwitch.profile(board.activeUser());
+                if (changed || linked) board.invalidateActions();
+                if (changed || linked || s.quickAdd) updateBoard(s);
+                syncFace(s);
+                // The host can deliver a new link to an already mounted board.
+                if (linked) board.openLink(args);
+            }
         }
         @Override public void onHide(View view) {
+            if (board != view) return;
             visible = false;
+            board.invalidateActions();
             dismissFacePrompt();
         }
         @Override public void onDestroy(View view) {
-            if (board == view) { board = null; visible = false; dismissFacePrompt(); }
+            if (board == view) {
+                board.invalidateActions();
+                board = null; visible = false; dismissFacePrompt();
+            }
         }
     }
     @Override public void configure(Map<String, Object> settings) {
         Session old = session;
         Session next = new Session();
+        next.quickAdd = Boolean.TRUE.equals(settings.get("quickAdd"));
         next.focus = new FaceFocus(settings);
         next.faceSwitch = new FaceSwitch(next.focus);
+        PluginHost source = host;
+        Object value = settings.get("refreshSeconds");
+        double raw = value instanceof Number ? ((Number) value).doubleValue() : 60;
+        long seconds = Double.isFinite(raw) ? (long) Math.max(30, Math.min(3600, raw)) : 60;
+        next.card = new DashboardCard(source, next.focus, seconds, main::postDelayed);
         session = next;
+        screensaver.configure(source, Boolean.TRUE.equals(settings.get("screensaver"))
+            ? now -> TaskScreensaver.summary(next.status, next.data, next.acting.get() || next.actionNeedsRefresh,
+                seconds, now, TimeZone.getDefault()) : null);
         selected = -1;
         if (old != null) {
             old.cancel();
             main.post(() -> cancelFaceTimer(old));
         }
         configureFaceFocus(next);
+        // Settings can change while a view is mounted, without another create or show callback.
+        if (next.focus.profiles) main.post(() -> {
+            if (session == next && board != null) next.faceSwitch.profile(board.activeUser());
+        });
+        if (source != null && mascot == null) next.imageWorker.execute(() -> loadMascot(source));
         try {
             next.client = new DonetickClient(String.valueOf(settings.get("url")), String.valueOf(settings.get("token")));
         } catch (Exception e) { next.status = e.getMessage(); }
@@ -122,9 +215,7 @@ public final class DonetickPlugin implements KioskPlugin {
             } catch (Exception | LinkageError ignored) { /* Older hosts may lack private storage. */ }
         });
         if (next.client != null) {
-            Object value = settings.get("refreshSeconds");
-            double raw = value instanceof Number ? ((Number) value).doubleValue() : 60;
-            long seconds = Double.isFinite(raw) ? (long) Math.max(30, Math.min(3600, raw)) : 60;
+            next.card.start();
             next.worker.scheduleWithFixedDelay(() -> refresh(next), 0, seconds, TimeUnit.SECONDS);
         }
     }
@@ -153,7 +244,8 @@ public final class DonetickPlugin implements KioskPlugin {
     private boolean faceInteractive() { return visible && board != null && board.isShown(); }
     private void applyFace(Session s, Map<String, Object> state) {
         if (session != s || host == null || !s.focus.enabled) return;
-        s.faceSwitch.observe(s.focus.person(state), SystemClock.elapsedRealtime(), faceInteractive());
+        if (s.faceSwitch.observe(s.focus.person(state), SystemClock.elapsedRealtime(), faceInteractive())
+                && board != null) board.invalidateActions();
         syncFace(s);
     }
     private void syncFace(Session s) {
@@ -161,6 +253,7 @@ public final class DonetickPlugin implements KioskPlugin {
         long now = SystemClock.elapsedRealtime();
         s.faceSwitch.advance(now, faceInteractive());
         if (selected != s.faceSwitch.selected) {
+            if (board != null) board.filterChanged();
             selected = s.faceSwitch.selected;
             publish(s);
         }
@@ -202,31 +295,63 @@ public final class DonetickPlugin implements KioskPlugin {
             syncFace(s);
         }
     }
-    private void act(TaskData.Task task, int owner, boolean skip) {
+    private int suggestedMember() {
         Session s = session;
-        if (s == null || s.client == null || s.actionNeedsRefresh || owner <= 0 || selected != owner || s.data == null
-                || !s.data.tasks.contains(task) || !s.acting.compareAndSet(false, true)) return;
-        s.activeTask = task.id; s.activeSkip = skip;
+        return s == null ? -1 : s.faceSwitch.suggestedMember(SystemClock.elapsedRealtime());
+    }
+    private void act(TaskAction action, int actor) {
+        Session s = session;
+        if (s == null) return;
+        write(s, action.task.id, action.skip, actor, action.task.name,
+            () -> action.canSubmit(s.actionContext, s.data, selected, actor),
+            () -> s.client.act(action.task.id, actor, action.skip));
+    }
+    private void add(Session s, QuickAdd task) {
+        write(s, 0, false, 0, task.name,
+            () -> s.quickAdd && s.status.isEmpty() && task.canSubmit(s.data),
+            () -> s.client.create(task));
+    }
+    private void write(Session s, int id, boolean skip, int actor, String title,
+                       BooleanSupplier valid, Callable<TaskAction.Result> send) {
+        if (session != s || s.client == null || s.actionNeedsRefresh || !faceInteractive()
+                || !valid.getAsBoolean()
+                || !s.acting.compareAndSet(false, true)) return;
+        long revision = s.actionContext.revision();
+        s.activeTask = id; s.activeSkip = skip;
         final TaskBoard actionBoard = board;
-        if (board != null) board.actionBusy(true, task.id, skip);
+        actionBoard.actionBusy(true, id, skip);
+        screensaver.refresh();
         try {
             s.worker.execute(() -> {
                 try {
-                    if (session != s || host == null) return;
+                    if (session != s || host == null || !visible) return;
+                    if (s.actionContext.revision() != revision || !valid.getAsBoolean()) {
+                        s.actionError = "The task or person changed. Check the board and confirm again.";
+                        return;
+                    }
+                    String name = s.data.ownerName(actor);
+                    s.actionError = "";
                     s.actionNeedsRefresh = true;
-                    s.client.act(task.id, owner, skip);
-                    main.post(() -> {
-                        if (session == s && host != null && board == actionBoard
-                                && actionBoard != null && actionBoard.isShown())
-                            actionBoard.actionSucceeded(task.name, skip);
-                    });
+                    s.card.update(null);
+                    try {
+                        TaskAction.Result result = send.call();
+                        main.post(() -> {
+                            if (session == s && host != null && board == actionBoard && faceInteractive()
+                                    && s.actionContext.revision() == revision)
+                                actionBoard.actionSucceeded(title, name, result);
+                        });
+                    } catch (DonetickClient.Rejected denied) {
+                        s.actionNeedsRefresh = false;
+                        s.actionError = denied.getMessage();
+                        if (s.status.isEmpty()) s.card.update(s.data);
+                        return;
+                    } catch (Exception error) {
+                        // A timeout can follow a committed write. Read the latest state, never replay the POST.
+                        s.actionError = id == 0
+                            ? "Couldn’t confirm the new task. Check Donetick before adding it again."
+                            : "Couldn’t confirm the action. Check the task before trying again.";
+                    }
                     refresh(s);
-                    if (!s.status.isEmpty()) s.status = "Task " + (skip ? "skipped" : "completed")
-                        + ", but refresh failed. Refresh before acting again.";
-                } catch (Exception error) {
-                    // Never retry a write: a timeout may happen after the server committed it.
-                    s.status = "Unable to confirm task action. Refresh before trying again. "
-                        + (error instanceof java.io.IOException ? error.getMessage() : "Check the server connection.");
                 } finally {
                     s.acting.set(false);
                     publish(s);
@@ -235,8 +360,7 @@ public final class DonetickPlugin implements KioskPlugin {
         } catch (RejectedExecutionException ignored) { s.acting.set(false); publish(s); }
     }
     private void refresh(Session s) {
-        if (session != s || host == null || !s.queued.compareAndSet(false, true)) return;
-        publish(s); // Answer the tap: the board shows the fetch turning before any data lands.
+        if (session != s || host == null) return;
         try {
             TaskData fetched = s.client.fetch();
             if (session != s || host == null) return;
@@ -244,16 +368,30 @@ public final class DonetickPlugin implements KioskPlugin {
             s.actionNeedsRefresh = false;
             s.status = "";
             publish(s); // Show chores before waiting for photos.
+            s.card.update(fetched);
+            s.historyWorker.execute(() -> loadProgress(s, fetched));
             if (s.imagesQueued.compareAndSet(false, true)) {
                 try { s.imageWorker.execute(() -> loadPhotos(s)); }
                 catch (RejectedExecutionException ignored) { s.imagesQueued.set(false); }
             }
             if (s.cache != null && session == s) s.cache.save(fetched);
         } catch (Exception error) {
-            if (error instanceof java.io.IOException && error.getMessage() != null
-                    && error.getMessage().startsWith("Donetick")) s.status = error.getMessage();
-            else s.status = "Unable to load Donetick. Check the connection, server URL and API response.";
-        } finally { s.queued.set(false); publish(s); }
+            s.status = SyncStatus.error(error);
+            s.card.update(null);
+            publish(s);
+        }
+    }
+    private void loadProgress(Session s, TaskData fetched) {
+        if (session != s || s.data != fetched) return;
+        try {
+            DailyProgress result = s.client.fetchProgress();
+            main.postDelayed(() -> {
+                if (session != s || host == null || s.data != fetched || !s.status.isEmpty()) return;
+                s.progressFor = fetched;
+                s.progress = result;
+                if (board != null) s.showProgress(board);
+            }, result.publishDelay(System.currentTimeMillis()));
+        } catch (Exception ignored) { /* Leave the summary out if history is unavailable. */ }
     }
     private void loadPhotos(Session s) {
         try {
@@ -284,17 +422,32 @@ public final class DonetickPlugin implements KioskPlugin {
     private void publish(Session s) {
         main.post(() -> {
             if (host == null || session != s) return;
-            if (s.data != null && s.listedChoices != s.data) {
-                setOwnerChoices(s.data);
-                s.listedChoices = s.data;
+            screensaver.refresh();
+            TaskData data = s.data;
+            if (data != null && s.listedChoices != data) {
+                setOwnerChoices(data);
+                s.listedChoices = data;
+                if (!s.focus.profiles) {
+                    s.faceSwitch.updateMembers(data);
+                    syncFace(s);
+                }
             }
-            if (board != null) {
-                board.update(s.data, s.status, s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
-                board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
-                    s.acting.get() ? s.activeTask : -1, s.activeSkip);
-                updateFacePrompt(s);
-            }
+            if (board != null) updateBoard(s);
         });
+    }
+    private void updateBoard(Session s) {
+        TaskData data = s.data;
+        if (s.focus.profiles) {
+            s.faceSwitch.updateMembers(data);
+            selected = s.faceSwitch.selected;
+        }
+        board.update(s.actionContext, data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic());
+        board.allowQuickAdd(s.quickAdd && data != null && s.status.isEmpty());
+        board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
+            s.acting.get() ? s.activeTask : -1, s.activeSkip);
+        s.showProgress(board);
+        updateFacePrompt(s);
+        board.resolveLink();
     }
     private void setOwnerChoices(TaskData data) {
         PluginHost h = host;
@@ -357,19 +510,30 @@ public final class DonetickPlugin implements KioskPlugin {
         else if ("hide".equals(command)) {
             visible = false;
             opening.set(false);
-            main.post(this::dismissFacePrompt);
+            main.post(() -> {
+                if (board != null) board.invalidateActions();
+                dismissFacePrompt();
+            });
             try {
                 h.executeCommand("hidePluginView", Collections.singletonMap("id", VIEW_ID), (ok, data, error) -> { });
             } catch (RuntimeException | LinkageError ignored) { /* Older hosts have no plugin views. */ }
         }
         else if ("refresh".equals(command)) {
             Session s = session;
-            if (s != null && s.client != null && !s.queued.get()) {
-                try { s.worker.execute(() -> refresh(s)); } catch (RejectedExecutionException ignored) { }
+            // The worker serializes all reads and writes. Only an explicit refresh needs visible progress.
+            if (s != null && s.client != null && !s.acting.get() && s.manualRefresh.compareAndSet(false, true)) {
+                publish(s);
+                try { s.worker.execute(() -> {
+                    s.actionError = ""; // A manual refresh acknowledges the previous action message.
+                    try { refresh(s); }
+                    finally { s.manualRefresh.set(false); publish(s); }
+                }); } catch (RejectedExecutionException ignored) { s.manualRefresh.set(false); }
             }
         }
     }
     @Override public void onEvent(String event, Map<String, Object> payload) {
+        Session current = session;
+        if (current != null) current.card.event(event, payload);
         if ("settings.choices".equals(event) && "faceMappings.owner".equals(payload.get("key"))) refreshChoices(payload);
         if ("ks.vision.match".equals(event)) {
             Session s = session;
@@ -385,6 +549,7 @@ public final class DonetickPlugin implements KioskPlugin {
     @Override public void stop() {
         PluginHost h = host;
         if (h != null) {
+            screensaver.configure(h, null);
             try { h.unregisterView(VIEW_KEY); }
             catch (RuntimeException | LinkageError ignored) { /* Older hosts have no plugin views. */ }
         }
@@ -395,6 +560,10 @@ public final class DonetickPlugin implements KioskPlugin {
         session = null;
         if (s != null) s.cancel();
         main.removeCallbacksAndMessages(null);
-        main.post(() -> board = null);
+        main.post(() -> {
+            screensaver.refresh();
+            if (board != null) board.invalidateActions();
+            board = null;
+        });
     }
 }

@@ -1,0 +1,52 @@
+{
+  "type": "box",
+  "padding": "=size.pad",
+  "tap": {"action": "navigate", "navigation_path": "ks://view/donetick/tasks"},
+  "let": {
+    "fresh": "=data.chores.expires != null && now.ms < data.chores.expires",
+    "rows": "=fresh ? data.chores.items : []"
+  },
+  "child": {
+    "type": "column",
+    "align": "stretch",
+    "gap": 10,
+    "children": [
+      {
+        "type": "row",
+        "gap": 8,
+        "children": [
+          {"type": "icon", "icon": "mdi:format-list-checks", "color": "skin.primary", "size": 22},
+          {"type": "text", "text": "Donetick", "flex": 1, "size": "=size.title", "weight": "semibold", "max_lines": 1},
+          {"type": "text", "visible": "=len(rows) > 0", "text": "=data.chores.count + ' open'", "size": "=size.state", "color": "skin.muted"},
+          {"type": "icon", "icon": "mdi:chevron-right", "color": "skin.muted", "size": 18}
+        ]
+      },
+      {"type": "text", "visible": "=len(rows) == 0", "text": "=fresh ? 'No open tasks' : 'Open task board'", "color": "skin.muted"},
+      {
+        "type": "repeat",
+        "visible": "=len(rows) > 0",
+        "items": "=rows",
+        "gap": 9,
+        "template": {
+          "type": "row",
+          "fill": true,
+          "gap": 8,
+          "let": {
+            "late": "=item.due != null && item.due < now.ms",
+            "today": "=item.due != null && date(item.due, 'yMd') == date(now.ms, 'yMd')"
+          },
+          "children": [
+            {"type": "text", "flex": 1, "text": "=config.show_titles ? item.title : 'Task ' + (index + 1)", "max_lines": 1, "weight": "medium", "size": "=size.name"},
+            {"type": "icon", "visible": "=late", "icon": "mdi:clock-alert-outline", "color": "=skin.dark ? '#ffab91' : '#ad3818'", "size": 16},
+            {
+              "type": "text",
+              "text": "=item.due == null ? 'No due date' : (today ? '' : date(item.due, 'MMM d') + ' ') + time(item.due)",
+              "size": "=size.state",
+              "color": "=late ? (skin.dark ? '#ffab91' : '#ad3818') : skin.muted"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

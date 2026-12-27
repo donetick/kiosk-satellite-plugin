@@ -9,6 +9,51 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ManifestTest(unittest.TestCase):
+    def test_screensaver_is_opt_in_and_does_not_control_kiosk_mode(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        setting = next(s for s in manifest['settings'] if s['key'] == 'screensaver')
+        self.assertEqual(setting['type'], 'boolean')
+        self.assertIs(setting['default'], False)
+        self.assertIn('screensaver', manifest['capabilities'])
+        self.assertNotIn('screensaver.mode', manifest['capabilities'])
+        self.assertEqual(manifest['apiVersion'], 1)
+
+    def test_quick_add_is_opt_in_and_never_a_command(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        setting = next(s for s in manifest['settings'] if s['key'] == 'quickAdd')
+        self.assertEqual(setting['type'], 'boolean')
+        self.assertIs(setting['default'], False)
+        self.assertNotIn('quickAdd', {c['id'] for c in manifest['commands']})
+
+    def test_dashboard_card_only_opens_the_board(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        self.assertTrue({'dashboard.card', 'host.read'} <= set(manifest['capabilities']))
+        self.assertGreaterEqual(tuple(map(int, manifest['minAppVersion'].split('.'))), (2026, 12, 29))
+        card = next(c for c in manifest['dashboard']['cards'] if c['key'] == 'chores')
+        self.assertEqual(card['size'], {'columns': 12, 'rows': 'auto'})
+        self.assertTrue(any(s['key'] == 'show_titles' and s['type'] == 'switch' for s in card['settings']))
+        template = (ROOT / 'assets' / card['template']).read_bytes()
+        self.assertLessEqual(len(template), 64 * 1024)
+        root = json.loads(template)
+        self.assertEqual(root['tap'], {'action': 'navigate', 'navigation_path': 'ks://view/donetick/tasks'})
+        self.assertEqual(template.count(b'"action"'), 1)
+        self.assertIn('now.ms < data.chores.expires', root['let']['fresh'])
+        self.assertEqual(root['let']['rows'], '=fresh ? data.chores.items : []')
+        for binding in (b'config.show_titles', b'item.title', b'time(item.due)', b'data.chores.count'):
+            self.assertIn(binding, template)
+
+    def test_tasks_view_uses_native_tabs_and_refresh(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        self.assertIn('view', manifest['capabilities'])
+        view = next(v for v in manifest['views'] if v['key'] == 'tasks')
+        self.assertIs(view['quickControls'], True)
+        self.assertEqual(view['layout'], 'standard')
+        self.assertEqual([(tab['id'], tab['label']) for tab in view['tabs']],
+                         [('today', 'Today'), ('agenda', 'Agenda'), ('family', 'Family'), ('week', 'Week')])
+        self.assertEqual(view['actions'], [
+            {'id': 'refresh', 'label': 'Refresh', 'icon': 'mdi:refresh', 'primary': False}
+        ])
+
     def test_listing_icon_is_a_256_pixel_png(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
         self.assertEqual(manifest['icon'], 'icon.png')
@@ -46,17 +91,26 @@ class ManifestTest(unittest.TestCase):
         self.assertTrue({'host.read', 'vision.match'} <= set(manifest['capabilities']))
         self.assertNotIn('face.recognition', manifest['capabilities'])
         self.assertGreaterEqual(tuple(map(int, manifest['minAppVersion'].split('.'))), (2026, 12, 20))
-        for key in ['faceMappings', 'faceResetSeconds']:
-            self.assertEqual(settings[key]['visibleWhen'], {'key': 'faceFocus', 'equals': True})
+        self.assertEqual(settings['faceResetSeconds']['visibleWhen'], {'key': 'faceFocus', 'equals': True})
+        reset = settings['faceResetSeconds']
+        self.assertEqual((reset['min'], reset['max'], reset['default']), (5, 300, 30))
+
+    def test_profiles_are_optional_and_share_person_choices_without_recognition(self):
+        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
+        settings = {s['key']: s for s in manifest['settings']}
+        self.assertEqual(settings['profileFocus']['type'], 'boolean')
+        self.assertIs(settings['profileFocus']['default'], False)
+        self.assertEqual(settings['faceFocus']['visibleWhen'], {'key': 'profileFocus', 'equals': False})
+        self.assertNotIn('visibleWhen', settings['faceMappings'])
         self.assertEqual(settings['faceMappings']['default'], [])
         self.assertEqual(settings['faceMappings']['row']['title'], 'person')
         self.assertEqual({f['key'] for f in settings['faceMappings']['fields']}, {'person', 'owner'})
+        person = next(f for f in settings['faceMappings']['fields'] if f['key'] == 'person')
+        self.assertEqual((person['type'], person['domain']), ('entity', 'person'))
         owner = next(f for f in settings['faceMappings']['fields'] if f['key'] == 'owner')
         self.assertEqual(owner['type'], 'string')
         self.assertEqual(owner['choices'], 'plugin')
         self.assertIn('refresh', owner['emptyText'])
-        reset = settings['faceResetSeconds']
-        self.assertEqual((reset['min'], reset['max'], reset['default']), (5, 300, 30))
 
     def test_refresh_range_matches_runtime_limits(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
