@@ -2,6 +2,24 @@
 
 The wall display should answer three questions at a glance. What needs doing today? Whose turn is it? How do I mark it done?
 
+## 0.5.0 · implemented, awaiting review
+
+| Phase | Implementation | Checks |
+| --- | --- | --- |
+| 1. Add Task | Suggest the selected person, show avatars and date shortcuts, and tuck description, priority, points and repeats under extra options. | One request per confirmation, local dates, valid recurrence and opt-in points. |
+| 2. Voice | Ship an importable Home Assistant Assist blueprint that calls the Donetick integration. | Names, dates, points, unknown people and failed actions. |
+| 3. My Space | Give the active profile a separate Kiosk view with their tasks, daily progress and spendable points. | Switching, guest access, missing mappings and offline behavior. |
+| 4. Rewards | Show active rewards, affordability, confirmation and personal redemption history. | Balance changes, approval, denial, duplicate taps and uncertain writes. |
+| 5. Feedback and polish | Celebrate confirmed outcomes and support reduced motion, small screens and both themes. | Check the packaged plugin and exercise the views with sample data. |
+
+**Verification.** The Android 35 build, JVM checks, Python tests and [Assist tests](blueprints/README.md) passed. The source manifest stays at 0.4.0 until release. Use `python3 tools/build.py --android-platform 35 --version 0.5.0-dev.1` for a local preview.
+
+- Ran a disposable self-hosted Donetick 0.1.91 server with two test members. Created and completed a weekly task, verified credit, and tested pending and automatically approved rewards. History remained separate per member.
+- Tested the [voice blueprint](blueprints/donetick_assist.yaml) with Home Assistant Core 2026.12.3 and HassIL. A typed command passed through the Donetick integration’s action handler and created a 10-point task assigned to the requested member for tomorrow on the local server.
+- Exercised the Android 15 emulator with a sample Kiosk host, including narrow and wide views, dark and light themes, larger text, disabled animations, profile changes and double taps. A local proxy simulated delayed responses, permission denials and a lost confirmation after a successful redemption. Refresh reconciled the balance without sending another request.
+
+**Remaining device checks.** Verify the native header, Compass placement, role and profile switching on a real Kiosk Satellite host. Test microphone recognition and spoken responses with a household Assist satellite.
+
 ## Version 0.4.0
 
 This release brings together all five sections. A checked item means implementation and automated checks are complete. Each checkpoint records emulator coverage and any checks that still need a live kiosk or Donetick server.
