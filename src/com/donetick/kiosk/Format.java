@@ -57,7 +57,7 @@ final class Format {
         return label + time.format(when) + suffix;
     }
 
-    static String points(int value) {
+    static String points(long value) {
         return value + (value == 1 ? " point" : " points");
     }
 

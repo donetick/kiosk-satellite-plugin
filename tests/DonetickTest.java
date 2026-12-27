@@ -35,6 +35,7 @@ public final class DonetickTest {
     }
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
+        checks += RewardsTest.run();
         model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); familyBoard(); details();
         dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); profiles(); links(); dashboard(); screensaver();
         quickAdd(); cache(); sync(); wording();
@@ -1165,6 +1166,12 @@ public final class DonetickTest {
             "The actor gets credit for each recurrence, with points only when recorded");
         check("1 done today · 1 pt".equals(progress.label(Mode.TODAY, 3, midnight)), "Singular point");
         check("1 done today".equals(progress.label(Mode.TODAY, 4, midnight)), "Omit unavailable points");
+        check(progress.done(2, midnight) == 2 && progress.points(2, midnight) == 5L,
+            "My Space reports confirmed completions and recorded points separately");
+        check(progress.done(99, midnight) == 0 && progress.points(99, midnight) == null
+            && progress.points(4, midnight) == null, "Unknown earnings remain distinct from explicit zero");
+        check(progress.done(2, midnight + 1) == -1 && progress.points(2, midnight + 1) == null,
+            "Do not show another day's totals");
         check("0 done today".equals(progress.label(Mode.TODAY, 9, midnight)), "Assignee does not get actor credit");
         check(progress.label(Mode.TODAY, 0, midnight).isEmpty()
             && progress.label(Mode.AGENDA, -1, midnight).isEmpty(), "No progress for Anyone or Agenda");
@@ -1220,10 +1227,43 @@ public final class DonetickTest {
             throw new AssertionError("Empty task accepted");
         } catch (IllegalArgumentException expected) { checks++; }
         QuickAdd assigned = new QuickAdd("  Water 🍋  ", data.member(7), due);
-        check(assigned.canSubmit(data)
-            && !assigned.canSubmit(TaskData.parse("[{\"id\":7,\"displayName\":\"Sam\"}]", "[]"))
-            && !assigned.canSubmit(TaskData.parse("[]", "[{\"id\":1,\"assignedTo\":7}]")),
+        check(assigned.canSubmit(data, false)
+            && !assigned.canSubmit(TaskData.parse("[{\"id\":7,\"displayName\":\"Sam\"}]", "[]"), false)
+            && !assigned.canSubmit(TaskData.parse("[]", "[{\"id\":1,\"assignedTo\":7}]"), false),
             "Recheck the selected assignee after a refresh, excluding inferred owners");
+        check(QuickAdd.parsePoints(" ") == 0 && QuickAdd.parsePoints("0") == 0
+            && QuickAdd.parsePoints("1000") == 1000, "Optional points match the Donetick editor");
+        for (String invalid : new String[]{"-1", "1.5", "10x", "1001", "99999999999"}) {
+            try {
+                QuickAdd.parsePoints(invalid);
+                throw new AssertionError("Invalid points accepted");
+            } catch (IllegalArgumentException expected) { checks++; }
+        }
+        for (int[] invalid : new int[][]{{-1, 0}, {5, 0}, {0, -1}, {0, 1001}}) {
+            try {
+                new QuickAdd("Test", null, null, QuickAdd.Repeat.ONCE, invalid[0], invalid[1], "");
+                throw new AssertionError("Invalid priority or points in request");
+            } catch (IllegalArgumentException expected) { checks++; }
+        }
+        for (QuickAdd.Repeat repeat : Arrays.asList(QuickAdd.Repeat.DAILY, QuickAdd.Repeat.WEEKLY, QuickAdd.Repeat.MONTHLY)) {
+            try {
+                new QuickAdd("Test", null, null, repeat, 0, 0, "");
+                throw new AssertionError("Recurring task without a first due date");
+            } catch (IllegalArgumentException expected) { checks++; }
+            JSONObject recurring = new QuickAdd("Test", null, due, repeat, 4, 0, "  ").body();
+            check(recurring.getString("frequencyType").equals(repeat.name().toLowerCase(Locale.ROOT))
+                && recurring.getInt("frequency") == 1 && recurring.getInt("priority") == 4
+                && !recurring.has("description") && !recurring.has("points") && !recurring.has("assignedTo"),
+                "Simple shared recurrence with no optional text or points");
+        }
+        QuickAdd weekly;
+        TimeZone previous = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(zone);
+            weekly = new QuickAdd("Water", data.member(7), due, QuickAdd.Repeat.WEEKLY, 1,
+                5, "  <b> & berries\r\nUse a cup  ");
+        } finally { TimeZone.setDefault(previous); }
+        check(!weekly.canSubmit(data, false) && weekly.canSubmit(data, true), "Creating points needs separate opt-in");
 
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         AtomicInteger writes = new AtomicInteger(), status = new AtomicInteger(200);
@@ -1256,7 +1296,17 @@ public final class DonetickTest {
             client.create(shared);
             task = new JSONObject(sent.get());
             check(task.getString("assignStrategy").equals("no_assignee") && !task.has("assignedTo")
-                && !task.has("assignees") && !task.has("nextDueDate"), "Anyone can be undated");
+                && !task.has("assignees") && !task.has("nextDueDate") && task.getInt("priority") == 0
+                && !task.has("points") && !task.has("description") && !task.has("frequencyMetadata"),
+                "Anyone can be undated without any extra fields");
+            client.create(weekly);
+            task = new JSONObject(sent.get());
+            check(task.getString("frequencyType").equals("weekly")
+                && task.getJSONObject("frequencyMetadata").getString("timezone").equals("America/New_York")
+                && task.getString("nextDueDate").equals("2026-03-08T07:15:00Z") && task.getInt("assignedTo") == 7
+                && task.getInt("points") == 5 && task.getInt("priority") == 1
+                && task.getString("description").equals("<p>&lt;b&gt; &amp; berries</p><p>Use a cup</p>"),
+                "Repeat in the device time zone and escape literal instructions for Donetick");
             for (int code : new int[]{403, 408, 500, 202}) {
                 status.set(code);
                 try {
@@ -1274,7 +1324,7 @@ public final class DonetickTest {
                 response.set(invalid);
                 fails(() -> client.create(shared), "confirm");
             }
-            check(writes.get() == 12, "Never replay an uncertain create");
+            check(writes.get() == 13, "Never replay an uncertain create");
         } finally { server.stop(0); }
     }
 
