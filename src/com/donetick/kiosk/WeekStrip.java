@@ -72,7 +72,7 @@ final class WeekStrip extends LinearLayout {
             if (active) {
                 if (selected != tile || !Long.valueOf(day.start).equals(tile.getTag())) reveal = true;
                 selected = tile;
-                heading.setText(title + (count == 0 ? " · No tasks due" : ""));
+                heading.setText(title);
             }
             tile.setTag(day.start);
             tile.setSelected(active);

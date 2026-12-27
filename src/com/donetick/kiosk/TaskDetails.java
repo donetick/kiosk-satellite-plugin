@@ -7,6 +7,7 @@ import org.json.JSONObject;
 
 /** Optional details from the live chore response. The disk cache keeps only board fields. */
 final class TaskDetails {
+    static final String NO_REPEAT = "Doesn’t repeat";
     static final TaskDetails EMPTY = new TaskDetails(new JSONObject());
     static final class Subtask {
         final String name;
@@ -23,19 +24,27 @@ final class TaskDetails {
     final String description, recurrence;
     final Integer points;
     final List<Subtask> subtasks;
+    final int completedSubtasks;
 
     TaskDetails(JSONObject chore) {
         description = string(chore, "description");
         recurrence = recurrence(chore);
-        points = chore.opt("points") instanceof Number ? chore.optInt("points") : null;
+        Object value = chore.opt("points");
+        points = value instanceof Number && ((Number) value).doubleValue() == ((Number) value).intValue()
+            ? ((Number) value).intValue() : null;
         JSONArray rows = chore.optJSONArray("subTasks");
         List<Subtask> steps = new ArrayList<>();
+        int done = 0;
         if (rows != null) for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null) continue;
             String name = string(row, "name");
-            if (!name.isEmpty()) steps.add(new Subtask(row, name));
+            if (name.isEmpty()) continue;
+            Subtask step = new Subtask(row, name);
+            steps.add(step);
+            if (step.done) done++;
         }
+        completedSubtasks = done;
         steps.sort(Comparator.comparingInt(step -> step.order));
         subtasks = Collections.unmodifiableList(steps);
     }
@@ -49,7 +58,7 @@ final class TaskDetails {
     private static String recurrence(JSONObject chore) {
         String label;
         switch (string(chore, "frequencyType")) {
-            case "once": case "no_repeat": return "Doesn’t repeat";
+            case "once": case "no_repeat": return NO_REPEAT;
             case "daily": label = "Daily"; break;
             case "weekly": label = "Weekly"; break;
             case "monthly": label = "Monthly"; break;

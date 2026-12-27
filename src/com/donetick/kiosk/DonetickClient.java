@@ -6,8 +6,13 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.TimeZone;
 import java.util.concurrent.*;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
 
 final class DonetickClient {
+    private static final String UNCONFIRMED = "Couldn’t confirm the action.";
+
     /** Explicit refusal. A timeout or server error could instead follow a committed write. */
     static final class Rejected extends IOException {
         Rejected(String message) { super(message); }
@@ -54,10 +59,28 @@ final class DonetickClient {
     private String json(String path) throws IOException {
         return new String(request(new URL(base, path), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
     }
-    void act(int task, int actor, boolean skip) throws IOException {
+    TaskAction.Result act(int task, int actor, boolean skip) throws IOException {
         if (task <= 0 || actor <= 0) throw new IOException("Select a Donetick user before changing a task.");
-        request(new URL(base, "api/v1/chores/" + task + (skip ? "/skip" : "/do")), true,
+        byte[] body = request(new URL(base, "api/v1/chores/" + task + (skip ? "/skip" : "/do")), true,
                 4 * 1024 * 1024, "POST", actor);
+        // /do also returns HTTP 200 for submissions awaiting approval. The response
+        // is the updated chore (status resets to 0), not a history entry.
+        try {
+            JSONTokener json = new JSONTokener(new String(body, StandardCharsets.UTF_8));
+            JSONObject reply = new JSONObject(json);
+            JSONObject chore = reply.getJSONObject("res");
+            if (json.nextClean() != 0 || reply.has("error") || !Integer.valueOf(task).equals(chore.opt("id")))
+                throw new IOException(UNCONFIRMED);
+            Object status = chore.opt("status");
+            if (!skip && (Integer.valueOf(3).equals(status)
+                    || "Chore completion submitted for approval".equals(reply.opt("message"))))
+                return TaskAction.Result.PENDING_APPROVAL;
+            if (!Integer.valueOf(0).equals(status) || reply.has("message") || (!skip && chore.optBoolean("requireApproval")))
+                throw new IOException(UNCONFIRMED);
+            return skip ? TaskAction.Result.SKIPPED : TaskAction.Result.COMPLETED;
+        } catch (JSONException malformed) {
+            throw new IOException(UNCONFIRMED, malformed);
+        }
     }
     byte[] avatar(String path) throws IOException {
         URL url = new URL(base, path);
@@ -98,6 +121,7 @@ final class DonetickClient {
             if (actor > 0 && code >= 400 && code < 500 && code != 408)
                 throw new Rejected("Donetick rejected the action (HTTP " + code + "). Refresh and check the task.");
             if (code < 200 || code >= 300) throw new IOException("Donetick request failed (HTTP " + code + "). Check the server URL and API availability.");
+            if (actor > 0 && code != HttpURLConnection.HTTP_OK) throw new IOException(UNCONFIRMED);
             if (connection.getContentLengthLong() > limit) throw new IOException("Donetick response is too large.");
             try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];

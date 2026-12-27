@@ -2,7 +2,6 @@
 package com.donetick.kiosk;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
 import android.text.Html;
 import android.view.Gravity;
 import android.widget.*;
@@ -39,7 +38,7 @@ final class TaskDetailsView extends ScrollView {
         content.setPadding(inset, inset, inset, inset);
         TaskDetails details = task.details;
         heading(task.name, 26, 0);
-        String points = details.points == null ? "" : "  ·  " + details.points + (details.points == 1 ? " point" : " points");
+        String points = details.points == null ? "" : "  ·  " + Format.points(details.points);
         fact(owner + points, "mdi:account-outline");
         if (task.due != null) {
             DateFormat exact = DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT);
@@ -55,12 +54,11 @@ final class TaskDetailsView extends ScrollView {
             line(instructions, 17, 400, "onSurface", 6).setLineSpacing(theme.px(3), 1f);
         }
         if (!details.subtasks.isEmpty()) {
-            int done = 0;
-            for (TaskDetails.Subtask step : details.subtasks) if (step.done) done++;
-            heading("Subtasks  ·  " + done + " of " + details.subtasks.size() + " done", 18, 24);
+            heading("Subtasks  ·  " + details.completedSubtasks + " of " + details.subtasks.size() + " done", 18, 24);
             for (TaskDetails.Subtask step : details.subtasks) {
-                TextView row = line((step.done ? "✓   " : "○   ") + step.name, 17, 400,
-                    step.done ? "onSurfaceVariant" : "onSurface", 12);
+                TextView row = line("", 17, 400, step.done ? "onSurfaceVariant" : "onSurface", 12);
+                BoardIcons.leading(theme, row, step.done ? "mdi:check-circle" : "mdi:circle-outline",
+                    step.done ? "primary" : "onSurfaceVariant", step.done ? "✓   " : "○   ", step.name);
                 row.setContentDescription(step.name + (step.done ? ", done" : ", pending"));
             }
         }
@@ -88,12 +86,8 @@ final class TaskDetailsView extends ScrollView {
     }
 
     private void fact(String value, String icon) {
-        TextView text = line(value, 16, 500, "onSurfaceVariant", 10);
-        Drawable mark = theme.icon(icon, "primary");
-        if (mark == null) return;
-        mark.setBounds(0, 0, theme.px(20), theme.px(20));
-        text.setCompoundDrawablesRelative(mark, null, null, null);
-        text.setCompoundDrawablePadding(theme.px(10));
+        TextView text = line("", 16, 500, "onSurfaceVariant", 10);
+        BoardIcons.leading(theme, text, icon, "primary", "", value);
         text.setGravity(Gravity.CENTER_VERTICAL);
     }
 }

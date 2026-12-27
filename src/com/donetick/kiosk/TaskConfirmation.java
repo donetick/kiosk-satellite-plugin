@@ -41,8 +41,10 @@ final class TaskConfirmation extends Dialog {
         setCanceledOnTouchOutside(true);
         getWindow().setBackgroundDrawable(theme.card());
         getWindow().setDimAmount(.45f);
-        int width = Math.min(theme.px(440), board.getRootView().getWidth() - theme.px(24));
-        int inset = theme.px(width < theme.px(360) ? 14 : 20);
+        View root = board.getRootView();
+        boolean shortScreen = root.getHeight() < theme.px(420);
+        int width = Math.min(theme.px(shortScreen ? 520 : 440), root.getWidth() - theme.px(24));
+        int inset = theme.px(shortScreen ? 12 : width < theme.px(360) ? 14 : 20);
         LinearLayout panel = new LinearLayout(getContext()) {
             @Override protected void onMeasure(int w, int h) {
                 int limit = Math.min(MeasureSpec.getSize(h), theme.px(532));
@@ -53,9 +55,9 @@ final class TaskConfirmation extends Dialog {
         panel.setPadding(inset, inset, inset, inset);
 
         TextView title = new TextView(getContext());
-        theme.styleText(title, 21, 600, "onSurface");
+        theme.styleText(title, shortScreen ? 18 : 21, 600, "onSurface");
         title.setText(action.task.name);
-        title.setMaxLines(2);
+        title.setMaxLines(shortScreen ? 1 : 2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         if (android.os.Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         panel.addView(title);
@@ -67,7 +69,7 @@ final class TaskConfirmation extends Dialog {
             TextView prompt = new TextView(getContext());
             theme.styleText(prompt, 15, 400, "onSurfaceVariant");
             prompt.setText(action.skip ? "Who is skipping this task?" : "Who completed this task?");
-            prompt.setPadding(0, theme.px(4), 0, theme.px(12));
+            prompt.setPadding(0, theme.px(4), 0, theme.px(shortScreen ? 6 : 12));
             panel.addView(prompt);
             // Only the list shrinks on short displays. The task and both actions stay in view.
             panel.addView(picker(choices, suggestion, photos), new LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1));
@@ -75,11 +77,10 @@ final class TaskConfirmation extends Dialog {
 
         LinearLayout actions = new LinearLayout(getContext());
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        actions.setPadding(0, theme.px(12), 0, 0);
+        actions.setPadding(0, theme.px(shortScreen ? 6 : 12), 0, 0);
         Button cancel = button(false);
         cancel.setText("Cancel");
         cancel.setOnClickListener(v -> cancel());
-        actions.addView(cancel);
         submit = button(true);
         submit.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         submit.setOnClickListener(v -> {
@@ -87,9 +88,18 @@ final class TaskConfirmation extends Dialog {
             dismiss();
             onConfirm.accept(actor.id);
         });
-        LayoutParams params = new LayoutParams(0, WRAP_CONTENT, 1);
-        params.setMarginStart(theme.px(8));
-        actions.addView(submit, params);
+        // Keep the actor visible even when the verb and first name need separate lines.
+        float needed = cancel.getPaint().measureText("Cancel") + submit.getPaint().measureText(verb + " as");
+        if (width - 2 * inset < needed + theme.px(48)) {
+            actions.setOrientation(LinearLayout.VERTICAL);
+            actions.addView(submit, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            actions.addView(cancel, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        } else {
+            actions.addView(cancel);
+            LayoutParams params = new LayoutParams(0, WRAP_CONTENT, 1);
+            params.setMarginStart(theme.px(8));
+            actions.addView(submit, params);
+        }
         panel.addView(actions);
         choose(suggestion);
         setContentView(panel);
@@ -108,7 +118,9 @@ final class TaskConfirmation extends Dialog {
 
     private void choose(TaskData.Person person) {
         actor = person;
-        submit.setText(person == null ? verb : verb + " as " + person.name);
+        String label = person == null ? verb : verb + " as " + person.name;
+        submit.setText(label);
+        submit.setContentDescription(label + ", " + action.task.name);
         submit.setEnabled(person != null);
         submit.setAlpha(person == null ? .45f : 1f);
     }

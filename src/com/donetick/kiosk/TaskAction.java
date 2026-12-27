@@ -5,6 +5,15 @@ import java.util.List;
 
 /** What the user saw when opening the dialog. Checked again after any fetch ahead of the write. */
 final class TaskAction {
+    enum Result {
+        COMPLETED, SKIPPED, PENDING_APPROVAL;
+
+        String heading(String actor) {
+            if (this == PENDING_APPROVAL) return "Awaiting approval";
+            return (this == SKIPPED ? "Skipped by " : "Completed by ") + actor;
+        }
+    }
+
     /** One per account session. Main-thread changes also invalidate a write waiting on the worker. */
     static final class Context {
         private volatile long revision;

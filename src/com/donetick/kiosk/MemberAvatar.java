@@ -4,7 +4,6 @@ package com.donetick.kiosk;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.drawable.GradientDrawable;
-import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -26,9 +25,7 @@ final class MemberAvatar extends FrameLayout {
         picture = new ImageView(context);
         picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
         addView(picture);
-        initial = new TextView(context);
-        theme.styleText(initial, 16, 600, "onSurface");
-        initial.setGravity(Gravity.CENTER);
+        initial = BoardIcons.glyph(context, theme, "onSurface", 16);
         addView(initial);
     }
 

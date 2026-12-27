@@ -12,9 +12,10 @@ A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-sate
 | **Week** | The next seven days starting today. Tap a date to see its chores. Each recurring chore appears only on its next confirmed due date. |
 
 - Select a person by photo or initials in the sidebar or horizontal strip. The selection carries across tabs. **Everyone** shows all visible chores in that tab. **Anyone** shows shared chores without an owner.
-- Tap a task name to see the full title, due date and any instructions, subtasks, repeat schedule or point value. Subtasks are read-only. Use **Back** to return to your place in the list.
+- Tasks due within the next hour today show a countdown. Rows show one extra detail when available, prioritizing subtask progress, then points, then the repeat schedule.
+- Tap a task name to see the full title, exact local due time and any instructions, subtasks, repeat schedule or point value. Subtasks are read-only. Use **Back** to return to your place in the list.
 - **Today** and **Family** show completions since local midnight and any points recorded for them. Select a person to see what they completed, even if someone else owned the chore. **Anyone** has no personal total.
-- The board opens with the last saved list and refreshes every 60 seconds by default.
+- The board opens with the last saved list and refreshes quietly every 60 seconds by default. **Saved** shows the age of the cached list. **Updated** shows when the last successful refresh finished.
 - Kiosk Satellite provides the header, tabs, Refresh action and navigation. The board follows the kiosk's light or dark theme.
 - Kiosk's optional face recognition can select a person's tasks and ask before switching to another person.
 
@@ -61,7 +62,15 @@ In **Everyone** and **Anyone**, the board suggests a recognized member when reco
 
 Only active members returned by Donetick can act. An unknown owner can still appear as “User 42” in the filters. Older cached lists must refresh once before the board can tell which people are active members.
 
-If the person, account, member list or task changes while you choose, the board closes the confirmation. A routine refresh with the same task and members preserves your choice. If the server times out, the plugin refreshes the list without repeating the action. Check the task before trying again. **Refresh** only reads data.
+The board shows a checkmark when Donetick confirms completion. If the chore needs approval, the board shows **Awaiting approval** and waits for a completed history entry before crediting points. Skipping a chore leaves daily totals unchanged. The board respects Android's setting to disable animations.
+
+If the person, account, member list or task changes while you choose, the board closes the confirmation. A routine refresh with the same task and members preserves your choice.
+
+## When a refresh fails
+
+If the board can't reach Donetick, it shows **Offline** and keeps the last saved list visible when available. **Sync failed** means the board couldn't load an update. Check the message for details, then tap **Retry**. On a small screen, scroll to the top for the full message.
+
+If a write times out or the response is unclear, the board checks Donetick again. **Retry** and **Refresh** only read data. Check the task's current state before completing or skipping it again.
 
 ## Face recognition filtering (optional)
 

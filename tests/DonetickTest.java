@@ -14,6 +14,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.nio.file.Files;
 
 public final class DonetickTest {
@@ -34,7 +35,7 @@ public final class DonetickTest {
     private interface Throwing { void run() throws Exception; }
     public static void main(String[] args) throws Exception {
         model(); actors(); confirmations(); dates(); agendaGroups(); familyLayout(); familyBoard(); details();
-        dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); cache(); wording();
+        dailyProgress(); weekBoard(); network(); faceFocus(); faceSwitch(); cache(); sync(); wording();
         System.out.println("Donetick: " + checks + " checks passed");
     }
     private static void familyLayout() {
@@ -55,13 +56,16 @@ public final class DonetickTest {
             && !TaskBoard.fitsColumns(theme, KsViewContext.LAYOUT_ROOMY, width, theme.px(390)),
             "Only a roomy body fits independent Family columns");
         int available = width - theme.px(40);
-        check(2 * TaskBoard.familyColumnWidth(theme, available, 2) + theme.px(12) == available,
+        check(2 * TaskBoard.familyColumnWidth(theme, available, 2, 0) + theme.px(12) == available,
             "Two assignees share the full board width");
-        int column = TaskBoard.familyColumnWidth(theme, available, 14);
+        int column = TaskBoard.familyColumnWidth(theme, available, 14, 0);
         check(column >= theme.px(240) && column * 2 + theme.px(24) < available && column * 3 > available,
             "Large families get usable touch targets and a glimpse of the next column");
-        check(TaskBoard.familyColumnWidth(theme, theme.px(1180), 4) == theme.px(286),
+        check(TaskBoard.familyColumnWidth(theme, theme.px(1180), 4, 0) == theme.px(286),
             "Four assignees fit across a large tablet");
+        int large = TaskBoard.familyColumnWidth(theme, theme.px(810), 3, theme.px(12));
+        check(large * 2 + theme.px(12 + 32) == theme.px(810),
+            "Large text gets two wider columns and a glimpse of the third");
     }
     private static void familyBoard() {
         check(Mode.fromTab("family") == Mode.FAMILY, "Restore the native Family tab");
@@ -103,10 +107,10 @@ public final class DonetickTest {
             && personal.byAssignee(data).size() == 1 && !data.canAct(data.task(2), 3, 4),
             "Filtering narrows Family without changing other chip counts or the personal actor");
         AgendaGroups future = new AgendaGroups(data.tasks, Mode.FAMILY, 2, now, zone);
-        check(future.byAssignee(data).isEmpty() && Format.emptyTitle(Mode.FAMILY, -1).contains("today")
-            && Format.emptyDetail(Mode.FAMILY, 2, "Cora").equals("Cora has no tasks overdue or due today.")
-            && Format.emptyDetail(Mode.FAMILY, 0, "").contains("Anyone"),
-            "Family empty states describe the selected person and today's scope");
+        Format.Empty empty = Format.empty(Mode.FAMILY, 2, data, future, "", null);
+        check(future.byAssignee(data).isEmpty() && empty.title.equals("Cora has nothing due today")
+            && empty.detail.equals("See 1 task in Agenda.") && empty.showMascot,
+            "Family names the person and points to tomorrow’s task in Agenda");
     }
     private static void weekBoard() throws Exception {
         check(Mode.fromTab("week") == Mode.WEEK, "Restore the native Week tab");
@@ -137,6 +141,9 @@ public final class DonetickTest {
             "Use each chore's confirmed date and current assignee without projecting a daily rotation");
         check(days.get(4).tasks.isEmpty() && all.selectedDay(days.get(4).start) == days.get(4),
             "An empty date is still selectable");
+        Format.Empty emptyDay = Format.empty(Mode.WEEK, -1, data, all, "", null);
+        check(emptyDay.title.equals("Nothing due on this day") && emptyDay.detail.contains("another day")
+            && emptyDay.showMascot, "An empty day does not imply an empty week");
         for (int owner : new int[]{-1, 0, 1, 2, 9}) {
             AgendaGroups personal = new AgendaGroups(data.tasks, Mode.WEEK, owner, now, zone);
             int count = 0;
@@ -201,8 +208,20 @@ public final class DonetickTest {
         SimpleDateFormat date = new SimpleDateFormat("MMM d", Locale.US);
         SimpleDateFormat time = new SimpleDateFormat("HH:mm", Locale.US);
         date.setTimeZone(zone); time.setTimeZone(zone);
-        check(Format.taskDetails(now, agenda, date, time, "Mo").equals("01:00 · Mo"),
-            "Today needs just the time and owner");
+        check(Format.taskDetails(now, agenda, date, time, "Mo").equals("Due now · Mo")
+            && Format.taskDetails(now + 1, agenda, date, time, "").equals("Due in 1 minute")
+            && Format.taskDetails(now + 60001, agenda, date, time, "Anyone").equals("Due in 2 minutes · Anyone"),
+            "Upcoming minutes round up without hiding the owner or marking a future task due now");
+        check(Format.taskDetails(now - 1, agenda, date, time, "").equals("00:59")
+            && Format.taskDetails(now + 3600000, agenda, date, time, "").equals("Due in 1 hour")
+            && Format.taskDetails(now + 3600001, agenda, date, time, "").equals("03:00"),
+            "Keep the local clock outside the next hour, including across a daylight saving change");
+        for (Mode mode : Mode.values()) {
+            AgendaGroups evening = new AgendaGroups(tasks, mode, -1, tomorrow - 1800000, zone);
+            check(Format.taskDetails(tomorrow - 900000, evening, date, time, "").equals("Due in 15 minutes")
+                && Format.taskDetails(tomorrow, evening, date, time, "").equals("00:00"),
+                mode + " only counts down to deadlines on today's local date");
+        }
         check(Format.taskDetails(tomorrow, agenda, date, time, "").equals("00:00"),
             "Tomorrow in a person's list needs only the time");
         check(Format.taskDetails(dayAfter, agenda, date, time, "Anyone").equals("Mar 10 00:00 · Anyone"),
@@ -456,6 +475,50 @@ public final class DonetickTest {
         check(disabled.selected == -1 && disabled.pending.isEmpty(), "Feature disabled has no recognition behavior");
         check(disabled.recognizedMember(100000) == -1, "Disabled recognition cannot suggest a saved mapping");
     }
+    private static void sync() {
+        long now = 1700000000000L, minute = 60000L, hour = 60 * minute;
+        SyncStatus cached = new SyncStatus(Format.REFRESHING, "", false, false, true);
+        check(cached.label(now - minute, now).equals("Saved 1 min ago") && !cached.canRetry,
+            "A cached start shows the saved age without announcing an automatic refresh");
+        SyncStatus current = new SyncStatus("", "", false, false, true);
+        check(current.label(now, now).equals("Updated just now")
+            && current.label(now - hour, now).equals("Updated 1 hour ago")
+            && current.label(now - 48 * hour, now).equals("Updated 2 days ago"),
+            "Age follows the last successful read as the clock advances");
+        check(cached.label(now + hour, now).equals("Update time unknown"),
+            "Clock changes cannot make a future snapshot look fresh");
+        check(new SyncStatus("", "", false, true, true).label(now, now).contains("Refreshing"),
+            "A manual refresh still gives feedback");
+        for (IOException error : new IOException[]{new UnknownHostException(), new ConnectException(), new SocketTimeoutException()}) {
+            SyncStatus offline = new SyncStatus(SyncStatus.error(error), "", false, false, true);
+            check(offline.label(now - 24 * hour, now).equals("Offline · Saved 1 day ago") && offline.canRetry,
+                "An unreachable server offers Retry and keeps the age of the saved tasks");
+        }
+        String denied = "Donetick denied access (403).";
+        SyncStatus failed = new SyncStatus(SyncStatus.error(new DonetickClient.Rejected(denied)), "", false, false, true);
+        check(failed.message.equals(denied) && failed.issue.equals("Sync failed") && failed.canRetry,
+            "Server errors keep their specific explanation and are distinct from offline");
+        check(!SyncStatus.error(new IllegalArgumentException("private response")).contains("private response"),
+            "Do not publish raw response or exception text");
+        check(!new SyncStatus("Add a token", "", false, false, false).canRetry,
+            "A missing configuration has no working Retry action");
+        String uncertain = "Couldn’t confirm the action.";
+        SyncStatus blocked = new SyncStatus(SyncStatus.OFFLINE, uncertain, true, false, true);
+        check(blocked.message.startsWith(uncertain) && blocked.message.contains("Refresh before acting again")
+            && new SyncStatus("", uncertain, false, false, true).message.equals(uncertain),
+            "Do not lose an uncertain write during automatic recovery");
+
+        TaskData.Task visible = new TaskData.Task(8, 1, "Visible", now);
+        TaskData.Task refreshed = new TaskData.Task(8, 1, "Visible", now);
+        TaskData.Task earlier = new TaskData.Task(2, 1, "Earlier", now - hour);
+        AgendaGroups.Section section = new AgendaGroups.Section("Today");
+        check(TaskBoard.taskPosition(Arrays.asList(section, earlier, refreshed), visible) == 2
+            && TaskBoard.taskPosition(Arrays.asList(section, refreshed), visible) == 1
+            && TaskBoard.taskPosition(Collections.singletonList(refreshed), visible) == 0,
+            "Follow the visible task past removed rows in grouped lists, Week and Family columns");
+        check(TaskBoard.taskPosition(Arrays.asList(earlier, new TaskData.Task(8, 1, "Visible", now + hour)), visible) == -1,
+            "A completed recurrence must not pull the list to its next due date");
+    }
     private static void wording() {
         long hour = 3600000L, day = 24 * hour, now = 1700000000000L;
         check(Format.isProgress(""), "A cleared status is not an error");
@@ -489,15 +552,29 @@ public final class DonetickTest {
         check(Format.lateFor(now - 7 * day, now).equals("1 week late"), "Singular week");
         check(Format.lateFor(now - 30 * day, now).equals("4 weeks late"), "Plural weeks");
 
-        check(Format.emptyTitle(Mode.AGENDA, -1).equals("All clear"), "Empty title for everyone");
-        check(Format.emptyTitle(Mode.AGENDA, 7).equals("Nothing to do"), "Empty title for a person");
-        check(Format.emptyDetail(Mode.AGENDA, 7, "Mo").equals("Mo\u2019s list is empty."), "Empty detail names the person");
-        check(Format.emptyDetail(Mode.AGENDA, 0, "").equals("Every task has an owner."), "Empty detail for anyone");
-
-        check(Format.emptyTitle(Mode.TODAY, -1).contains("today"), "Empty Today does not imply an empty agenda");
-        check(Format.emptyDetail(Mode.TODAY, 7, "Mo").equals("Mo has no tasks overdue or due today."),
-            "Today names the person and date range");
-        check(Format.emptyDetail(Mode.TODAY, 0, "").contains("Anyone"), "Today names the anyone filter");
+        TaskData snapshot = new TaskData(Collections.singletonList(new TaskData.Person(7, "Mo", "", true)),
+            Collections.emptyList());
+        for (Mode tab : Mode.values()) {
+            AgendaGroups groups = new AgendaGroups(snapshot.tasks, tab, 7, now, TimeZone.getDefault());
+            Format.Empty member = Format.empty(tab, 7, snapshot, groups, "", null);
+            check(member.title.contains("Mo") && member.showMascot, "Personalized empty " + tab);
+            check(member.title.contains("today") == tab.todayOnly()
+                && member.title.contains("this day") == (tab == Mode.WEEK), "Scope the empty state to " + tab);
+            String all = Format.empty(tab, -1, snapshot, groups, "", null).title;
+            check(all.equals(tab.todayOnly() ? "Nothing due today" :
+                tab == Mode.WEEK ? "Nothing due on this day" : "No open tasks"),
+                "Everyone sees an empty state scoped to " + tab);
+            check(Format.empty(tab, 0, snapshot, groups, "", null).title.contains(
+                tab == Mode.AGENDA ? "Anyone" : "shared"), "Shared chores have their own empty state");
+            for (String status : new String[]{Format.LOADING, Format.REFRESHING, "Unable to load Donetick."}) {
+                Format.Empty stale = Format.empty(tab, 7, snapshot, groups, status, null);
+                check(!stale.showMascot && !stale.title.equals(member.title),
+                    "Loading and stale lists do not imply that tasks are done");
+            }
+            for (TaskAction.Result result : TaskAction.Result.values())
+                check(Format.empty(tab, 7, snapshot, groups, "", result).showMascot
+                    == (result == TaskAction.Result.COMPLETED), "Only a confirmed completion gets the mascot");
+        }
 
         check(Format.chipDescription("Mo", 1, true).equals("Mo, 1 task, showing"), "Active chip is announced");
         check(Format.chipDescription("Mo", 4, false).equals("Mo, 4 tasks"), "Inactive chip description");
@@ -653,6 +730,23 @@ public final class DonetickTest {
             "Skip missing names and preserve server order for equal subtask order IDs");
         check(details.subtasks.get(0).done && !details.subtasks.get(1).done && !details.subtasks.get(2).done,
             "Completion follows the timestamp, independent of the actor field");
+        check(Format.rowFact(details).equals("1/3 subtasks")
+            && Format.spokenRowFact(details).equals("1 of 3 subtasks done"),
+            "Show one fact, preferring progress over points and recurrence");
+        TaskData facts = TaskData.parse(users, "[{\"id\":1,\"points\":1,\"frequencyType\":\"weekly\"},"
+            + "{\"id\":2,\"points\":4},{\"id\":3,\"points\":0,\"frequencyType\":\"daily\",\"isRolling\":true},"
+            + "{\"id\":4,\"points\":1.5,\"frequencyType\":\"once\"},"
+            + "{\"id\":5,\"subTasks\":[{\"name\":\"Fill can\"}]},"
+            + "{\"id\":6,\"subTasks\":[{\"name\":\"Fill can\",\"completedAt\":\"2026-12-01T01:00:00Z\"}]}]");
+        check(Format.rowFact(facts.task(1).details).equals("1 point")
+            && Format.rowFact(facts.task(2).details).equals("4 points"), "Use the task's point value when available");
+        check(Format.rowFact(facts.task(3).details).equals("Daily from completion"),
+            "Keep rolling schedule context and skip zero points on rows");
+        check(Format.rowFact(facts.task(4).details).isEmpty() && Format.rowFact(TaskDetails.EMPTY).isEmpty(),
+            "Omit non-repeating schedules, invalid point values and missing cached details");
+        check(Format.rowFact(facts.task(5).details).equals("1 subtask left")
+            && Format.rowFact(facts.task(6).details).equals("1 subtask done"),
+            "Distinguish pending and finished steps even on single-step tasks");
         TaskData updated = TaskData.parse(users, chores.replace("<p>Use rainwater.</p>", "Use tap water."));
         check(updated.resolve(data.task(1), data.members).details.description.equals("Use tap water."),
             "Details follow an instruction edit on the same occurrence");
@@ -821,13 +915,14 @@ public final class DonetickTest {
             reply(e, valid ? historyCode.get() : 400, "{\"res\":null}");
         });
         AtomicInteger writes = new AtomicInteger();
+        AtomicReference<String> response = new AtomicReference<>("{\"res\":{\"id\":1,\"status\":0}}");
         server.createContext("/prefix/api/v1/chores/1/", e -> {
             boolean valid = "POST".equals(e.getRequestMethod())
                 && "test-secret".equals(e.getRequestHeaders().getFirst("secretkey"))
                 && "7".equals(e.getRequestHeaders().getFirst("X-Impersonate-User-ID"))
                 && (e.getRequestURI().getPath().endsWith("/do") || e.getRequestURI().getPath().endsWith("/skip"));
             if (valid) writes.incrementAndGet();
-            reply(e, valid ? code.get() : 400, "{}");
+            reply(e, valid ? code.get() : 400, response.get());
         });
         server.createContext("/avatar", e -> {
             if (e.getRequestHeaders().getFirst("secretkey") != null) tokenSeen.incrementAndGet();
@@ -864,8 +959,10 @@ public final class DonetickTest {
                 fails(client::fetch, status == 429 ? "rate limit" : Integer.toString(status));
             }
             code.set(200);
-            client.act(1, 7, false);
-            client.act(1, 7, true);
+            check(client.act(1, 7, false) == TaskAction.Result.COMPLETED
+                && TaskAction.Result.COMPLETED.heading("Mo").equals("Completed by Mo"), "Credit confirmed completion");
+            check(client.act(1, 7, true) == TaskAction.Result.SKIPPED
+                && TaskAction.Result.SKIPPED.heading("Mo").equals("Skipped by Mo"), "A skip is a separate result");
             check(writes.get() == 2, "Complete and skip POST as the chosen actor with proxy prefix");
             fails(() -> client.act(1, -1, false), "Select");
             fails(() -> client.act(1, 0, true), "Select");
@@ -886,6 +983,21 @@ public final class DonetickTest {
             code.set(302);
             fails(() -> client.act(1, 7, true), "302");
             check(writes.get() == 8, "Failed writes are not retried");
+            code.set(202);
+            fails(() -> client.act(1, 7, false), "confirm");
+            code.set(200);
+            response.set("{\"res\":{\"id\":1,\"status\":3},\"message\":\"Chore completion submitted for approval\"}");
+            check(client.act(1, 7, false) == TaskAction.Result.PENDING_APPROVAL
+                && TaskAction.Result.PENDING_APPROVAL.heading("Mo").equals("Awaiting approval"),
+                "HTTP 200 can mean approval is pending");
+            response.set("{\"res\":{\"id\":1,\"status\":3}}");
+            check(client.act(1, 7, false) == TaskAction.Result.PENDING_APPROVAL, "Approval status without message");
+            for (String uncertain : new String[]{"{}", "not json", "{\"res\":{\"id\":1}}",
+                    "{\"res\":{\"id\":2,\"status\":0}}", "{\"res\":{\"id\":1,\"status\":4}}",
+                    "{\"res\":{\"id\":1,\"status\":0,\"requireApproval\":true}}"}) {
+                response.set(uncertain);
+                fails(() -> client.act(1, 7, false), "confirm");
+            }
             fails(() -> new DonetickClient("file:///etc/passwd", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://user:pass@example.com", "t"), "valid http(s)");
             fails(() -> new DonetickClient("https://example.com?token=t", "t"), "valid http(s)");

@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
 import android.content.Context;
+import java.io.InputStream;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,6 +19,7 @@ public final class DonetickPlugin implements KioskPlugin {
     private volatile PluginHost host;
     private volatile Session session;
     private TaskBoard board; // main thread only
+    private volatile Bitmap mascot;
     private volatile boolean visible;
     private final AtomicBoolean opening = new AtomicBoolean();
     private volatile int selected = -1;
@@ -29,7 +31,7 @@ public final class DonetickPlugin implements KioskPlugin {
         final ExecutorService historyWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
         final AtomicBoolean imagesQueued = new AtomicBoolean();
-        final AtomicBoolean queued = new AtomicBoolean();
+        final AtomicBoolean manualRefresh = new AtomicBoolean();
         final AtomicBoolean acting = new AtomicBoolean();
         final TaskAction.Context actionContext = new TaskAction.Context();
         volatile String actionError = "";
@@ -58,12 +60,8 @@ public final class DonetickPlugin implements KioskPlugin {
             board.updateProgress(acting.get() || actionNeedsRefresh ? null : progress);
         }
 
-        String boardStatus() {
-            String error = actionError, sync = status;
-            if (Format.isProgress(sync)) return error.isEmpty() ? sync : error;
-            if (data != null) sync += actionNeedsRefresh
-                ? " Refresh before acting again." : " Showing last successful update.";
-            return error.isEmpty() ? sync : error + " " + sync;
+        SyncStatus boardStatus() {
+            return new SyncStatus(status, actionError, actionNeedsRefresh, manualRefresh.get(), client != null);
         }
     }
     static final String VIEW_KEY = "tasks";
@@ -80,6 +78,18 @@ public final class DonetickPlugin implements KioskPlugin {
         if (Boolean.TRUE.equals(settings.get("showOnStart"))) show();
     }
 
+    private void loadMascot(PluginHost source) {
+        try (InputStream stream = source.openAsset("icon.png")) {
+            Bitmap image = BitmapFactory.decodeStream(stream);
+            if (image == null) return;
+            main.post(() -> {
+                if (host != source) return;
+                mascot = image;
+                if (board != null) board.setMascot(image);
+            });
+        } catch (Exception | LinkageError ignored) { /* Text alone works on hosts without assets. */ }
+    }
+
     /** Builds the board inside the shared KS view shell. Every callback runs on the main thread. */
     private final class BoardFactory implements PluginViewFactory {
         @Override public View create(Context context, KsTheme theme, KsViewContext viewContext) {
@@ -89,9 +99,10 @@ public final class DonetickPlugin implements KioskPlugin {
                 owner -> manualSelection(owner), () -> executeSafe("refresh"),
                 DonetickPlugin.this::recognizedMember, DonetickPlugin.this::act);
             board = view;
+            view.setMascot(mascot);
             Session s = session;
             if (s != null) {
-                view.update(s.actionContext, s.data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
+                view.update(s.actionContext, s.data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic());
                 view.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                     s.acting.get() ? s.activeTask : -1, s.activeSkip);
                 s.showProgress(view);
@@ -148,6 +159,8 @@ public final class DonetickPlugin implements KioskPlugin {
             main.post(() -> cancelFaceTimer(old));
         }
         configureFaceFocus(next);
+        PluginHost source = host;
+        if (source != null && mascot == null) next.imageWorker.execute(() -> loadMascot(source));
         try {
             next.client = new DonetickClient(String.valueOf(settings.get("url")), String.valueOf(settings.get("token")));
         } catch (Exception e) { next.status = e.getMessage(); }
@@ -275,11 +288,11 @@ public final class DonetickPlugin implements KioskPlugin {
                     s.actionError = "";
                     s.actionNeedsRefresh = true;
                     try {
-                        s.client.act(action.task.id, actor, action.skip);
+                        TaskAction.Result result = s.client.act(action.task.id, actor, action.skip);
                         main.post(() -> {
                             if (session == s && host != null && board == actionBoard && faceInteractive()
                                     && action.isCurrent(s.actionContext))
-                                actionBoard.actionSucceeded(action.task.name, name, action.skip);
+                                actionBoard.actionSucceeded(action.task.name, name, result);
                         });
                     } catch (DonetickClient.Rejected denied) {
                         s.actionNeedsRefresh = false;
@@ -298,8 +311,7 @@ public final class DonetickPlugin implements KioskPlugin {
         } catch (RejectedExecutionException ignored) { s.acting.set(false); publish(s); }
     }
     private void refresh(Session s) {
-        if (session != s || host == null || !s.queued.compareAndSet(false, true)) return;
-        publish(s); // Answer the tap: the board shows the fetch turning before any data lands.
+        if (session != s || host == null) return;
         try {
             TaskData fetched = s.client.fetch();
             if (session != s || host == null) return;
@@ -314,10 +326,9 @@ public final class DonetickPlugin implements KioskPlugin {
             }
             if (s.cache != null && session == s) s.cache.save(fetched);
         } catch (Exception error) {
-            if (error instanceof java.io.IOException && error.getMessage() != null
-                    && error.getMessage().startsWith("Donetick")) s.status = error.getMessage();
-            else s.status = "Unable to load Donetick. Check the connection, server URL and API response.";
-        } finally { s.queued.set(false); publish(s); }
+            s.status = SyncStatus.error(error);
+            publish(s);
+        }
     }
     private void loadProgress(Session s, TaskData fetched) {
         if (session != s || s.data != fetched) return;
@@ -368,7 +379,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 syncFace(s);
             }
             if (board != null) {
-                board.update(s.actionContext, data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic(), s.queued.get());
+                board.update(s.actionContext, data, s.boardStatus(), s.photos, selected, s.faceSwitch.isAutomatic());
                 board.actionBusy(s.acting.get() || s.actionNeedsRefresh,
                     s.acting.get() ? s.activeTask : -1, s.activeSkip);
                 s.showProgress(board);
@@ -447,11 +458,14 @@ public final class DonetickPlugin implements KioskPlugin {
         }
         else if ("refresh".equals(command)) {
             Session s = session;
-            if (s != null && s.client != null && !s.queued.get() && !s.acting.get()) {
+            // The worker serializes all reads and writes. Only an explicit refresh needs visible progress.
+            if (s != null && s.client != null && !s.acting.get() && s.manualRefresh.compareAndSet(false, true)) {
+                publish(s);
                 try { s.worker.execute(() -> {
                     s.actionError = ""; // A manual refresh acknowledges the previous action message.
-                    refresh(s);
-                }); } catch (RejectedExecutionException ignored) { }
+                    try { refresh(s); }
+                    finally { s.manualRefresh.set(false); publish(s); }
+                }); } catch (RejectedExecutionException ignored) { s.manualRefresh.set(false); }
             }
         }
     }
