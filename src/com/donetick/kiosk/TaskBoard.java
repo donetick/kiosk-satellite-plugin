@@ -130,10 +130,10 @@ final class TaskBoard extends LinearLayout {
         mascot = image;
         if (adapter.getCount() == 1 && adapter.getItem(0) instanceof Empty) adapter.notifyDataSetChanged();
     }
-    static boolean motionEnabled(Context context) {
+    private boolean motionEnabled() {
         if (Build.VERSION.SDK_INT >= 26) return ValueAnimator.areAnimatorsEnabled();
         try {
-            return Settings.Global.getFloat(context.getContentResolver(),
+            return Settings.Global.getFloat(getContext().getContentResolver(),
                 Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0;
         } catch (RuntimeException unavailable) { return false; }
     }
@@ -144,7 +144,7 @@ final class TaskBoard extends LinearLayout {
         removeCallbacks(hideSuccess);
         renderFeedback();
         // Only a new confirmed completion animates. Refreshes and theme changes just redraw the receipt.
-        if (result == TaskAction.Result.COMPLETED && motionEnabled(getContext())) {
+        if (result == TaskAction.Result.COMPLETED && motionEnabled()) {
             successCheck.setScaleX(.78f); successCheck.setScaleY(.78f);
             successCheck.setTranslationY(px(6));
             successCheck.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(240)
@@ -241,7 +241,7 @@ final class TaskBoard extends LinearLayout {
     /** Slide the card up and run its countdown down, so the five-second window is visible. */
     private void animatePrompt() {
         switchBar.animate().cancel();
-        if (!motionEnabled(getContext())) {
+        if (!motionEnabled()) {
             switchBar.setAlpha(1f); switchBar.setTranslationY(0f);
             countdown.setScaleX(0f);
             return;
@@ -339,7 +339,7 @@ final class TaskBoard extends LinearLayout {
     private void fadeList() {
         View list = taskList.getVisibility() == VISIBLE ? taskList : familyColumns;
         list.animate().cancel();
-        if (!motionEnabled(getContext())) { list.setAlpha(1f); return; }
+        if (!motionEnabled()) { list.setAlpha(1f); return; }
         list.setAlpha(0f);
         list.animate().alpha(1f).setDuration(190).setInterpolator(new DecelerateInterpolator()).start();
     }
@@ -385,7 +385,7 @@ final class TaskBoard extends LinearLayout {
         KsViewHeader header = KsViewHeader.create().activeTab(mode.tabId());
         if (!quickAddProfile.isEmpty() && !actionBusy)
             header.addAction("refresh", "Refresh", "mdi:refresh", false)
-                .addAction("quickAdd", "Add Task", "mdi:plus", true);
+                .addAction("quickAdd", "Quick Add", "mdi:plus", true);
         viewContext.setHeader(header);
     }
     void allowQuickAdd(boolean enabled) {
@@ -395,15 +395,15 @@ final class TaskBoard extends LinearLayout {
         if (addition != null) addition.dismiss();
         if (details == null && pendingLink == null) restoreHeader();
     }
-    void quickAdd(TaskAction.Context context, boolean allowPoints, Consumer<QuickAdd> submit) {
+    void quickAdd(TaskAction.Context context, Consumer<QuickAdd> submit) {
         if (context != actionContext || actionBusy || data == null || !isShown()
                 || details != null || pendingLink != null || confirmation != null || addition != null
                 || quickAddProfile.isEmpty() || !quickAddProfile.equals(FaceFocus.nonGuestId(activeUser()))) return;
         clearSuccess();
-        QuickAddDialog dialog = new QuickAddDialog(this, theme, data.members, data.member(selected), photos, allowPoints, task -> {
+        QuickAddDialog dialog = new QuickAddDialog(this, theme, data.members, task -> {
             if (context != actionContext || actionBusy || !isShown() || quickAddProfile.isEmpty()
                     || !quickAddProfile.equals(FaceFocus.nonGuestId(activeUser()))) return;
-            if (task.canSubmit(data, allowPoints)) submit.accept(task);
+            if (task.canSubmit(data)) submit.accept(task);
             else Toast.makeText(getContext(), "The assignee changed. Choose again.", Toast.LENGTH_LONG).show();
         });
         addition = dialog;
@@ -981,7 +981,7 @@ final class TaskBoard extends LinearLayout {
         }
         void start(int position) {
             card.setAlpha(1f - Math.min(.5f, position * .12f));
-            if (pulse != null || !motionEnabled(getContext())) return;
+            if (pulse != null || !motionEnabled()) return;
             pulse = ValueAnimator.ofFloat(.45f, 1f);
             pulse.setDuration(900);
             pulse.setRepeatCount(ValueAnimator.INFINITE);

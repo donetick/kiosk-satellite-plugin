@@ -59,29 +59,6 @@ final class DonetickClient {
     private String json(String path) throws IOException {
         return new String(request(new URL(base, path), true, 4 * 1024 * 1024), StandardCharsets.UTF_8);
     }
-    Rewards fetchRewards(int member) throws Exception {
-        return new Rewards(member, json("api/v1/rewards"), json("api/v1/rewards/redemptions"));
-    }
-    /** Recheck the quote shown in the dialog against the live member and store. */
-    boolean stillAvailable(Rewards.Item item, TaskData.Person claimant) throws Exception {
-        Rewards live = fetchRewards(claimant.id);
-        TaskData.Person member = TaskData.parse(json("eapi/v1/circle/members"), "[]").member(claimant.id);
-        return live.canRequest(member, item) && member.name.equals(claimant.name)
-            && member.balance.equals(claimant.balance);
-    }
-    Rewards.Status redeem(Rewards.Item item, int member) throws IOException {
-        if (member <= 0 || item == null) throw new Rejected("Select a linked profile before redeeming.");
-        try {
-            byte[] payload = new JSONObject().put("userId", member).toString().getBytes(StandardCharsets.UTF_8);
-            byte[] body = request(new URL(base, "api/v1/rewards/" + item.id + "/redeem"),
-                true, 1024 * 1024, payload, 0);
-            return Rewards.response(new String(body, StandardCharsets.UTF_8), member, item);
-        } catch (IOException e) {
-            throw e;
-        } catch (Exception malformed) {
-            throw new IOException(UNCONFIRMED, malformed);
-        }
-    }
     TaskAction.Result act(int task, int actor, boolean skip) throws IOException {
         if (task <= 0 || actor <= 0) throw new IOException("Select a Donetick user before changing a task.");
         byte[] body = request(new URL(base, "api/v1/chores/" + task + (skip ? "/skip" : "/do")), true,
@@ -153,11 +130,6 @@ final class DonetickClient {
             }
             int code = connection.getResponseCode();
             if (code == 401) throw new Rejected("Donetick rejected the API token (401). Check plugin settings.");
-            if (post != null && url.getPath().endsWith("/redeem")) {
-                if (code == 403) throw new Rejected("Check rewards:redeem and permission to request for this member.");
-                if (code == 400) throw new Rejected("Request declined. Check your points and circle membership.");
-                if (code == 404) throw new Rejected("This reward is no longer available.");
-            }
             if (code == 403 && post != null && actor == 0)
                 throw new Rejected("Donetick denied Quick Add (403). Check the token’s chores:write permission.");
             if (code == 403) throw new Rejected("Donetick denied access (403). Check Plus access, token permissions, and admin/manager impersonation rights.");

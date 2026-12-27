@@ -30,17 +30,6 @@ final class DailyProgress {
 
     long publishDelay(long now) { return Math.max(0, readyAt - now); }
 
-    int done(int member, long midnight) {
-        if (today != midnight) return -1;
-        Total total = totals.get(member);
-        return total == null ? 0 : total.done;
-    }
-
-    Long points(int member, long midnight) {
-        Total total = totals.get(member);
-        return today == midnight && total != null && total.hasPoints ? total.points : null;
-    }
-
     String label(AgendaGroups.Mode mode, int selected, long midnight) {
         if (!mode.todayOnly() || selected == 0 || today != midnight) return "";
         Total total = totals.get(selected);

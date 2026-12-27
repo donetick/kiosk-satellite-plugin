@@ -2,8 +2,6 @@
 
 A family task board for [Kiosk Satellite](https://github.com/jxlarrea/kiosk-satellite), backed by [Donetick](https://github.com/donetick/donetick).
 
-Choose **Donetick Tasks** for the household board or [**My Space**](#my-space) for the signed-in member’s tasks, points and rewards. Use [Add Task](#quick-add-optional) on the kiosk or [Home Assistant Assist](#voice-task-creation) by voice.
-
 ## What it does
 
 | Tab | What you'll see |
@@ -24,7 +22,7 @@ Choose **Donetick Tasks** for the household board or [**My Space**](#my-space) f
 ## Requirements
 
 - Kiosk Satellite 2026.12.29+ (first release with plugin views), Android 7 / API 24+.
-- A reachable Donetick server and an API token for the circle you want to display. On servers with [scoped tokens](https://github.com/donetick/donetick/blob/develop/internal/auth/scopes.go), grant `chores:read` and `circle:read` for the board. Complete and Skip also need `chores:execute` and permission to act for the chosen member. Grant `chores:write` only if you want Quick Add. See [My Space](#my-space) for optional reward permissions.
+- A reachable Donetick server and an API token for the circle you want to display. On servers with [scoped tokens](https://github.com/donetick/donetick/blob/develop/internal/auth/scopes.go), grant `chores:read` and `circle:read` for the board. Complete and Skip also need `chores:execute` and permission to act for the chosen member. Grant `chores:write` only if you want Quick Add.
 - Donetick's circle-members endpoint currently requires Plus access. A 403 usually means missing Plus, missing scopes, or the wrong circle.
 
 Only chores visible to the token's owner are returned — a token doesn't bypass Donetick's privacy rules.
@@ -44,11 +42,10 @@ For local builds, see [Development](#development), then use **Plugin Manager →
 1. Open plugin settings: set the **Donetick URL** (defaults to `https://api.donetick.com`; for self-hosting, your server origin without `/eapi/v1`), paste your **API token**, and set a **refresh interval** (30–3600s).
 2. Enable the plugin. Use **Show Donetick tasks** to reopen the board.
 
-Open either view with Compass, Quick Controls, a gesture or its view link. The plugin commands below target the family board.
+The board is a full-screen plugin view, accessible via the Compass, a Quick Controls tile, a gesture, or:
 
 ```text
 ks://view/donetick/tasks
-ks://view/donetick/space
 ks://plugin/donetick/show
 ks://plugin/donetick/hide
 ks://plugin/donetick/toggle
@@ -86,28 +83,9 @@ Anyone at the display, including guests, can see the counts for all chores visib
 
 ## Quick Add (optional)
 
-Enable **Allow Quick Add** for non-guest profiles with board access. After a successful refresh, tap **Add Task** in the header or **+** on a narrow display. Enter a name, check the assignee, and tap **Add**. A selected active member is suggested automatically. Tap their avatar to change the assignment or choose **Anyone**. Switching profiles discards the draft.
+Enable **Allow Quick Add** in plugin settings to let non-guest profiles with board access create one-time chores for the circle. After a successful refresh, tap **Quick Add** in the header or **+** on a narrow portrait display. Enter a name, optionally choose a member and a local due date and time, then tap **Add**. Switching profiles discards the draft.
 
-- **Today** and **Tomorrow** open a time picker. **Custom** lets you choose the date first. Find undated tasks in **Agenda → No due date**.
-- **More options** includes a description, priority and daily, weekly or monthly repeats. Repeating tasks need a first due date and time.
-- **Allow points in Quick Add** is a separate opt-in. Everyone who can create tasks can then award up to 1,000 points per completion, including on their own tasks. Leave this off on shared kiosks where points unlock rewards.
-
-If the board can’t confirm creation, check **Everyone → Agenda** before adding the task again. Refreshing never resubmits a chore.
-
-## Voice task creation
-
-Import the [Assist blueprint](blueprints/donetick_assist.yaml) into Home Assistant and follow the [setup guide](blueprints/README.md). The automation calls the [Donetick integration](https://github.com/donetick/donetick-hass-integration) directly, so the kiosk can be asleep. Try “Add water the plants to Donetick” or, after mapping a spoken name, “Add feed the cat for Maya due tomorrow to Donetick.” Voice points and kiosk points have separate settings.
-
-## My Space
-
-1. Link each Kiosk profile to its Home Assistant person. In plugin settings, map that person to an active Donetick member using **Home Assistant person to Donetick user**. My Space always follows this mapping, even if board filtering is off.
-2. Grant the appropriate Kiosk roles access to **My Space** under **Settings → Users & Roles → Plugin views**. You can grant this independently of the family board. Add My Space to Compass or Quick Controls, or open `ks://view/donetick/space`.
-3. Grant `rewards:read` to show the store and individual request history. Tasks work without reward access. Use Donetick 0.1.91 or later for rewards.
-4. To accept requests, protect profile switching on the shared display, grant `rewards:redeem` and enable **Allow redemption in My Space**. The token owner must be a Donetick circle admin or manager to request for another member. No approval permission is needed on the kiosk.
-
-Guests and unmapped profiles see setup guidance. Selecting a board filter or opening a link cannot change whose balance is used. Anyone able to switch Kiosk profiles can act as the selected profile. For shared displays, consider keeping approvals enabled in Donetick.
-
-**Available points** are lifetime points less points already redeemed. **Today** counts confirmed completions since local midnight, including shared tasks completed by this member. A pending reward request leaves the balance unchanged until approval. The store asks for confirmation before submitting a request. **My redemptions** shows the latest 10 requests with their status. A pending request prevents a second request for the same reward. If a request times out, check **My redemptions** in Donetick before trying again.
+The form starts on **Anyone** even when you have a person selected. Find undated chores in **Agenda → No due date**. If the board can't confirm creation, check **Everyone → Agenda** before adding the task again. Refreshing never resubmits a chore.
 
 ## Complete or skip a chore
 
@@ -130,7 +108,7 @@ If a write times out or the response is unclear, the board checks Donetick again
 ## Active profile filtering (optional)
 
 1. Link each [Kiosk profile](https://github.com/jxlarrea/kiosk-satellite-plugins/blob/main/docs/ks-api.md#active-user) to a Home Assistant `person` entity.
-2. In Donetick plugin settings, map each **Home Assistant person to Donetick user** and enable **Filter board by active Kiosk profile**.
+2. In Donetick plugin settings, map each **Home Assistant person to Donetick user** and enable **Filter by active Kiosk profile**.
 
 The board follows the mapped member until you select another filter. Your choice lasts through refreshes until the profile changes. Guest and unmapped profiles start on **Everyone**. Switching profiles closes open task details and confirmations. Profile filtering pauses the plugin's own recognition filtering.
 
@@ -156,8 +134,6 @@ The board reads `GET /eapi/v1/circle/members` and [`GET /eapi/v1/chore?includeSu
 Quick Add uses [`POST /api/v1/chores/`](https://github.com/donetick/donetick/blob/develop/internal/chore/handler.go) as the token owner, without impersonation. The chore is shared with the circle. Selecting a member sets the assignee and leaves the author unchanged.
 
 Daily totals use [`GET /api/v1/chores/history?limit=2&members=true`](https://github.com/donetick/donetick/blob/develop/internal/chore/handler.go). The server [filters recent updates](https://github.com/donetick/donetick/blob/develop/internal/chore/repo/repository.go). The board checks the actual completion time in the display’s time zone and counts each [completed history entry](https://github.com/donetick/donetick/blob/develop/internal/chore/model/model.go) once. Repeated completions count separately. Skips and pending approvals earn no credit here. If history is unavailable, the board hides the totals and keeps the task list usable.
-
-My Space uses the [reward API](https://github.com/donetick/donetick/blob/v0.1.91/internal/reward/handler.go) to read `GET /api/v1/rewards` and `GET /api/v1/rewards/redemptions` while open. It filters history by member, rechecks the catalog, pending requests and member balance before a confirmed request, and sends the mapped `userId` to `POST /api/v1/rewards/{id}/redeem`. Donetick checks affordability and handles approvals. Balances, reward data and redemption history stay out of the disk cache.
 
 Auth uses Donetick's `secretkey` header. Use HTTPS when possible. The plugin validates TLS certificates and caches the last successful task list in the host's private plugin data directory. It clears the cache when the server or credentials change. Tokens, photos, instructions and subtasks stay out of the cache. Extra task details appear after a successful refresh.
 
