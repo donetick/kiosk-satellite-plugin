@@ -20,12 +20,10 @@ class ManifestTest(unittest.TestCase):
 
     def test_quick_add_is_opt_in_and_never_a_command(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
-        settings = {s['key']: s for s in manifest['settings']}
-        for key in ('quickAdd', 'quickAddPoints'):
-            self.assertEqual(settings[key]['type'], 'boolean')
-            self.assertIs(settings[key]['default'], False)
-            self.assertNotIn(key, {c['id'] for c in manifest['commands']})
-        self.assertEqual(settings['quickAddPoints']['visibleWhen'], {'key': 'quickAdd', 'equals': True})
+        setting = next(s for s in manifest['settings'] if s['key'] == 'quickAdd')
+        self.assertEqual(setting['type'], 'boolean')
+        self.assertIs(setting['default'], False)
+        self.assertNotIn('quickAdd', {c['id'] for c in manifest['commands']})
 
     def test_dashboard_card_only_opens_the_board(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
@@ -55,17 +53,6 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(view['actions'], [
             {'id': 'refresh', 'label': 'Refresh', 'icon': 'mdi:refresh', 'primary': False}
         ])
-
-    def test_space_is_independent_and_redemption_is_opt_in(self):
-        manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())
-        view = next(v for v in manifest['views'] if v['key'] == 'space')
-        self.assertEqual(view['title'], 'My Space')
-        self.assertTrue(view['quickControls'])
-        self.assertEqual([a['id'] for a in view['actions']], ['refresh'])
-        setting = next(s for s in manifest['settings'] if s['key'] == 'allowRedemption')
-        self.assertEqual(setting['type'], 'boolean')
-        self.assertIs(setting['default'], False)
-        self.assertFalse(any('redeem' in c['id'].lower() for c in manifest['commands']))
 
     def test_listing_icon_is_a_256_pixel_png(self):
         manifest = json.loads((ROOT / 'kiosk-satellite-plugin.json').read_text())

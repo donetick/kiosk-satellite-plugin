@@ -14,12 +14,7 @@ final class TaskData {
         final int id;
         final String name, image;
         final boolean activeMember;
-        final Integer balance; // Only live circle data can establish a spendable balance.
         Person(int id, String name, String image, boolean activeMember) {
-            this(id, name, image, activeMember, null);
-        }
-        private Person(int id, String name, String image, boolean activeMember, Integer balance) {
-            this.balance = balance;
             this.id = id; this.name = name; this.image = image; this.activeMember = activeMember;
         }
     }
@@ -129,11 +124,7 @@ final class TaskData {
             if (id <= 0 || !u.optBoolean("isActive", true) || !ids.add(id)) continue;
             String name = u.optString("displayName", "").trim();
             if (name.isEmpty()) name = u.optString("username", "User " + id);
-            Object earned = u.opt("points"), used = u.opt("pointsRedeemed");
-            Integer balance = null;
-            if (earned instanceof Integer && used instanceof Integer && (int) used >= 0)
-                balance = (int) earned > (int) used ? (int) earned - (int) used : 0;
-            people.add(new Person(id, name, u.optString("image", ""), true, balance));
+            people.add(new Person(id, name, u.optString("image", ""), true));
         }
         people.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
         List<Task> tasks = new ArrayList<>();

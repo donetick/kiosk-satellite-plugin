@@ -20,28 +20,23 @@ public final class DonetickPlugin implements KioskPlugin {
     private final TaskScreensaver screensaver = new TaskScreensaver();
     private volatile PluginHost host;
     private volatile Session session;
-    private final SpaceController space = new SpaceController(main, () -> session, this::publish,
-        this::refresh, () -> executeSafe("refresh"));
     private TaskBoard board; // main thread only
     private volatile Bitmap mascot;
     private volatile boolean visible;
     private final AtomicBoolean opening = new AtomicBoolean();
     private volatile int selected = -1;
 
-    static final class Session {
+    private static final class Session {
         final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
         final ExecutorService imageWorker = Executors.newSingleThreadExecutor();
         // Optional history never holds up a refresh or write. Queue only the newest follow-up.
-        final ExecutorService historyWorker = latestOnly(), rewardsWorker = latestOnly();
-        private static ExecutorService latestOnly() {
-            return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
-        }
+        final ExecutorService historyWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(1), new ThreadPoolExecutor.DiscardOldestPolicy());
         final AtomicBoolean imagesQueued = new AtomicBoolean();
         final AtomicBoolean manualRefresh = new AtomicBoolean();
         final AtomicBoolean acting = new AtomicBoolean();
         final TaskAction.Context actionContext = new TaskAction.Context();
-        boolean quickAdd, quickAddPoints, allowRedemption;
+        boolean quickAdd;
         volatile String actionError = "";
         volatile boolean actionNeedsRefresh;
         int activeTask = -1; // main thread only
@@ -49,7 +44,7 @@ public final class DonetickPlugin implements KioskPlugin {
         DashboardCard card;
         void cancel() {
             if (card != null) card.close();
-            worker.shutdownNow(); imageWorker.shutdownNow(); historyWorker.shutdownNow(); rewardsWorker.shutdownNow();
+            worker.shutdownNow(); imageWorker.shutdownNow(); historyWorker.shutdownNow();
         }
         final Map<String, Bitmap> photos = new ConcurrentHashMap<>();
         volatile TaskData data;
@@ -83,7 +78,6 @@ public final class DonetickPlugin implements KioskPlugin {
         this.host = host;
         try {
             host.registerView(VIEW_KEY, new BoardFactory());
-            host.registerView(SpaceController.KEY, space);
         } catch (UnsupportedOperationException | LinkageError olderHost) {
             host.status("Plugin views need Kiosk Satellite 2026.12.29 or later.", true);
         }
@@ -140,7 +134,7 @@ public final class DonetickPlugin implements KioskPlugin {
             if ("refresh".equals(actionId)) executeSafe("refresh");
             Session s = session;
             if ("quickAdd".equals(actionId) && s != null && s.quickAdd && faceInteractive())
-                board.quickAdd(s.actionContext, s.quickAddPoints, task -> add(s, task));
+                board.quickAdd(s.actionContext, task -> add(s, task));
         }
         @Override public boolean onBack(View view) {
             return board == view && board.closeDetails();
@@ -178,8 +172,6 @@ public final class DonetickPlugin implements KioskPlugin {
         Session old = session;
         Session next = new Session();
         next.quickAdd = Boolean.TRUE.equals(settings.get("quickAdd"));
-        next.quickAddPoints = next.quickAdd && Boolean.TRUE.equals(settings.get("quickAddPoints"));
-        next.allowRedemption = Boolean.TRUE.equals(settings.get("allowRedemption"));
         next.focus = new FaceFocus(settings);
         next.faceSwitch = new FaceSwitch(next.focus);
         PluginHost source = host;
@@ -316,7 +308,7 @@ public final class DonetickPlugin implements KioskPlugin {
     }
     private void add(Session s, QuickAdd task) {
         write(s, 0, false, 0, task.name,
-            () -> s.quickAdd && s.status.isEmpty() && task.canSubmit(s.data, s.quickAddPoints),
+            () -> s.quickAdd && s.status.isEmpty() && task.canSubmit(s.data),
             () -> s.client.create(task));
     }
     private void write(Session s, int id, boolean skip, int actor, String title,
@@ -398,7 +390,6 @@ public final class DonetickPlugin implements KioskPlugin {
                 s.progressFor = fetched;
                 s.progress = result;
                 if (board != null) s.showProgress(board);
-                space.update(s);
             }, result.publishDelay(System.currentTimeMillis()));
         } catch (Exception ignored) { /* Leave the summary out if history is unavailable. */ }
     }
@@ -424,9 +415,7 @@ public final class DonetickPlugin implements KioskPlugin {
                 } catch (Exception ignored) { /* Initials remain if an image is unavailable. */ }
             }
             main.post(() -> {
-                if (host == null || session != s) return;
-                if (board != null) board.updatePhotos(s.photos);
-                space.update(s);
+                if (host != null && session == s && board != null) board.updatePhotos(s.photos);
             });
         } finally { s.imagesQueued.set(false); }
     }
@@ -444,7 +433,6 @@ public final class DonetickPlugin implements KioskPlugin {
                 }
             }
             if (board != null) updateBoard(s);
-            space.update(s);
         });
     }
     private void updateBoard(Session s) {
@@ -562,7 +550,7 @@ public final class DonetickPlugin implements KioskPlugin {
         PluginHost h = host;
         if (h != null) {
             screensaver.configure(h, null);
-            try { h.unregisterView(VIEW_KEY); h.unregisterView(SpaceController.KEY); }
+            try { h.unregisterView(VIEW_KEY); }
             catch (RuntimeException | LinkageError ignored) { /* Older hosts have no plugin views. */ }
         }
         host = null;
@@ -576,7 +564,6 @@ public final class DonetickPlugin implements KioskPlugin {
             screensaver.refresh();
             if (board != null) board.invalidateActions();
             board = null;
-            space.stop();
         });
     }
 }

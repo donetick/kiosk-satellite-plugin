@@ -45,13 +45,6 @@ final class FaceFocus {
         return "guest".equalsIgnoreCase(value) ? "" : value;
     }
 
-    /** My Space always follows the signed-in profile, even when the board uses manual filters. */
-    int personalOwner(Map<?, ?> user) {
-        if (nonGuestId(user).isEmpty()) return -1;
-        Object person = user.get("personEntity");
-        return person instanceof String ? owners.getOrDefault(((String) person).trim(), -1) : -1;
-    }
-
     String person(Map<String, Object> state) {
         if (!enabled || !Boolean.TRUE.equals(state.get("enabled")) || Boolean.FALSE.equals(state.get("present"))) return "";
         Object primary = state.get("atKiosk");
